@@ -1,11 +1,13 @@
 import {esc,icon,VERSION} from './shared.js';
 import {validateSettings,addNewSettings,guideFor} from './plan.js';
 import {validatePracticeData,supportsSavedReward} from './practice.js';
-import {read} from './store.js';
+import {read,readBeforeMigration} from './store.js';
+import {initialDaily,validateDailyData} from './daily.js';
+import {initialSequence,validSequence} from './voices.js';
 
-const oldSettings=new WeakMap();
+const oldSettings=new WeakMap(),legacyCopies=new WeakSet();
 const collections={records:'Prácticas',rewards:'Recompensas',reviews:'Revisiones'};
-const sections={settings:'Plan y preferencias',alarmDays:'Días de alarma',session:'Sesión en curso'};
+const sections={settings:'Plan y preferencias',alarmDays:'Días de alarma',session:'Sesión en curso',sequence:'Asociaciones de avisos nativos'};
 const plain=v=>v!==null && typeof v==='object' && !Array.isArray(v);
 const own=(obj,k)=>Object.prototype.hasOwnProperty.call(obj,k);
 function canonical(value) {
@@ -15,33 +17,40 @@ function canonical(value) {
 }
 const equal=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
 function payload(d) {
-  return {settings:{...d.settings,guide:guideFor(d.settings)},session:d.session,alarmDays:d.alarm.days,records:d.records,rewards:d.rewards,reviews:d.reviews};
+  return {settings:{...(d.schema===1?addNewSettings(d.settings):d.settings),guide:guideFor(d.settings)},session:d.session,alarmDays:d.alarm.days,records:d.records,rewards:d.rewards,reviews:d.reviews,daily:d.daily||initialDaily(),sequence:d.sequence||initialSequence()};
 }
 export function exportData(data) {
-  return {format:'NEUROX',schema:2,version:VERSION,exportedAt:new Date().toISOString(),data:payload(data)};
+  return {format:'NEUROX',schema:3,version:VERSION,exportedAt:new Date().toISOString(),data:payload(data)};
 }
 export function parseBackup(text) {
   const obj=JSON.parse(text,(k,v)=>{
     if (['__proto__','constructor','prototype'].includes(k)) throw new Error('La copia contiene una clave incompatible.');
     return v;
   });
-  if (!plain(obj) || obj.format!=='NEUROX' || ![1,2].includes(obj.schema) || !plain(obj.data))
-    throw new Error('Esta versión admite copias JSON de NEUROX con esquema 1 o 2.');
+  if (!plain(obj) || obj.format!=='NEUROX' || ![1,2,3].includes(obj.schema) || !plain(obj.data))
+    throw new Error('Esta versión admite copias JSON de NEUROX con esquema 1, 2 o 3.');
   const d=obj.data;
+  if(obj.schema<3)legacyCopies.add(d);
   if (obj.schema===1 && plain(d.settings)) {
     oldSettings.set(d,d.settings);
     d.settings=addNewSettings(d.settings);
   }
-  const keys=[...Object.keys(sections),...Object.keys(collections)];
+  const keys=obj.schema===3?[...Object.keys(sections),...Object.keys(collections),'daily']:[...Object.keys(sections).filter(k=>k!=='sequence'),...Object.keys(collections)];
   if (Object.keys(d).length!==keys.length || !keys.every(k=>own(d,k)) || !validateSettings(d.settings)
        || !Array.isArray(d.alarmDays) || new Set(d.alarmDays).size!==d.alarmDays.length
        || !d.alarmDays.every(n=>Number.isInteger(n)&&n>=0&&n<=6)
        || !Object.keys(collections).every(k=>plain(d[k])) || !validatePracticeData(d))
     throw new Error('Los campos, fechas o registros no corresponden al esquema esperado. Se conservan tus datos.');
+  if(obj.schema<3){d.daily=initialDaily();d.sequence=initialSequence();}
+  if(!validateDailyData(d)||!validSequence(d.sequence))throw new Error('Los cierres o asociaciones de voz de la copia no son válidos.');
+  // An import never proves a native automation or transfers an audio file.
+  d.sequence=normalizeSequence(d.sequence);
   return d;
 }
+function normalizeSequence(sequence){const result=structuredClone(sequence);for(const entry of Object.values(result.assignments)){entry.voiceId=null;entry.inspection=null;entry.configured=null;entry.tested=null;entry.note='Vuelve a asociar el audio original y a comprobar los avisos en este dispositivo.';}return result;}
 function settingsToImport(incoming,local) {
-  const prefs=oldSettings.has(incoming) ? addNewSettings(oldSettings.get(incoming),local.settings) : incoming.settings;
+  let prefs=oldSettings.has(incoming) ? addNewSettings(oldSettings.get(incoming),local.settings) : incoming.settings;
+  if(legacyCopies.has(incoming))prefs={...local.settings,...prefs};
   // Las copias antiguas no guardaban las notas de plantilla. Conserva las del dispositivo.
   return Object.hasOwn(prefs,'guide') ? prefs : {...prefs,guide:guideFor(local.settings)};
 }
@@ -62,6 +71,8 @@ export function preview(data,incoming) {
     const status=equal(local[key],value)?'same':local[key]===null?'new':'conflict';
     rows.push({table:null,key,label,status});
   }
+  for(const [key,value] of Object.entries(incoming.daily.days)){const saved=local.daily.days[key];rows.push({table:'daily',key,label:'Cierre diario',status:!saved?'new':equal(saved,value)?'same':'conflict'});}
+  const mergedMarkers={...local.daily.migrations,...incoming.daily.migrations};if(!equal(mergedMarkers,local.daily.migrations))rows.push({table:null,key:'dailyMigrations',label:'Ajuste de versión del plan',status:'new'});
   return rows;
 }
 function practiceName(records,key) {
@@ -71,11 +82,17 @@ function practiceName(records,key) {
 function prepareMerge(data,incoming,preferCopy,deferUsed,rows) {
   // Existing and imported records stay immutable while both options are previewed.
   const local=payload(data);
-  const result={...local,records:{...local.records},rewards:{...local.rewards},reviews:{...local.reviews}};
+  const result={...local,records:{...local.records},rewards:{...local.rewards},reviews:{...local.reviews},daily:structuredClone(local.daily),sequence:structuredClone(local.sequence)};
   const notes=[],errors=[];
   for (const row of rows) {
     if (row.status==='same' || (row.status==='conflict' && !preferCopy)) continue;
-    if (row.table) result[row.table][row.key]=incoming[row.table][row.key];
+    if(row.table==='daily'){
+      const original=result.daily.days[row.key],copied=structuredClone(incoming.daily.days[row.key]);
+      // A used reward is never erased or made available again by choosing another answer history.
+      if(original?.reward?.usedDay){copied.reward=structuredClone(original.reward);copied.reward.eligible=['complete','recovered','adapted'].includes(copied.status);notes.push('Se conserva la trazabilidad de la recompensa ya utilizada del '+row.key+'.');}
+      result.daily.days[row.key]=copied;
+    }else if(row.key==='dailyMigrations')result.daily.migrations={...result.daily.migrations,...incoming.daily.migrations};
+    else if (row.table) result[row.table][row.key]=incoming[row.table][row.key];
     else result[row.key]=row.key==='settings'?settingsToImport(incoming,local):incoming[row.key];
   }
   const sessionKey=s=>s && s.day+'|'+s.habitId;
@@ -121,21 +138,24 @@ function prepareMerge(data,incoming,preferCopy,deferUsed,rows) {
       errors.push(label+' Para guardar ambos prompts, acepta dejar pendiente la propuesta de la copia.');
     }
   }
-  if (!errors.length && (!validateSettings(result.settings) || !validatePracticeData(result)))
+  const usedDates=new Map(Object.entries(result.rewards).filter(([,r])=>r.usedDay).map(([key,r])=>[r.usedDay,'práctica '+key]));
+  for(const [day,closure] of Object.entries(result.daily.days)){const reward=closure.reward;if(!reward?.usedDay)continue;const previous=usedDates.get(reward.usedDay);if(previous)errors.push('Conflicto de exploraciones utilizadas el '+reward.usedDay+': '+previous+' y cierre diario '+day+'. No se borrarán sus trazas ni se importará esta combinación; conserva ambas copias y revisa qué cierre deseas conservar.');else usedDates.set(reward.usedDay,'cierre diario '+day);}
+  if (!errors.length && (!validateSettings(result.settings) || !validatePracticeData(result) || !validateDailyData(result) || !validSequence(result.sequence)))
     errors.push('La combinación seleccionada contiene registros incompatibles. Conserva ambas copias y revisa los resultados en sus dispositivos de origen.');
   return {result,notes,errors,overlaps};
 }
 export function mergeBackup(data,incoming,preferCopy=false,deferUsed=false) {
   const {result,errors}=prepareMerge(data,incoming,preferCopy,deferUsed,preview(data,incoming));
   if (errors.length) throw new Error(errors.join(' '));
-  for (const key of [...Object.keys(collections),'settings','session']) data[key]=result[key];
+  for (const key of [...Object.keys(collections),'settings','session','daily','sequence']) data[key]=result[key];
   data.alarm.days=result.alarmDays;
 }
-function download(data,day) {
-  const content=JSON.stringify(exportData(data),null,2);
+function download(data,day,name='NEUROX-respaldo-',previous=false) {
+  const exported=exportData(data);if(previous)exported.version='copia anterior a actualización';
+  const content=JSON.stringify(exported,null,2);
   const url=URL.createObjectURL(new Blob([content],{type:'application/json'}));
   const a=document.createElement('a');
-  a.href=url;a.download='NEUROX-respaldo-'+day+'.json';
+  a.href=url;a.download=name+day+'.json';
   document.body.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
@@ -143,14 +163,15 @@ export function renderBackup(ctx) {
   const root=ctx.root;
   root.innerHTML=`<header class="page-head"><div class="eyebrow">Biblioteca personal</div><h1>Copias de seguridad</h1><p>Traslada tu plan y tus registros entre navegadores y dispositivos.</p></header>
     <div class="grid2"><section class="card"><div class="tile-icon">${icon('download')}</div><h2>Exportar mis datos</h2>
-    <p>El archivo JSON incluye prácticas y correcciones, poemas editados, retos, preferencias, sesión, recompensas y revisiones. Guárdalo en un lugar privado.</p>
-    <button class="btn primary" id="export-data">Descargar copia JSON</button></section>
+    <p>El archivo JSON incluye prácticas y correcciones, poemas editados, retos, preferencias, sesión, cierres diarios, asociaciones de avisos, recompensas y revisiones. Guárdalo en un lugar privado.</p>
+    <button class="btn primary" id="export-data">Descargar copia JSON</button><button class="btn quiet" id="export-before">Descargar copia anterior a actualización</button></section>
     <section class="card"><div class="tile-icon">${icon('upload')}</div><h2>Importar una copia</h2><p>Revisa los registros nuevos y las diferencias antes de guardar cambios.</p>
     <label class="file-btn">Elegir archivo JSON<input id="import-data" type="file" accept=".json,application/json"></label></section></div>
     <section id="import-preview" aria-live="polite"></section>
-    <section class="card backup-note"><h2>Qué conservar por separado</h2><p>Los audios viven en este navegador. Guarda los archivos originales y vuelve a importarlos en <b>Voces y alarma</b>. En otro dispositivo, la prueba de Reloj empieza pendiente.</p>
+    <section class="card backup-note"><h2>Qué conservar por separado</h2><p>Los audios viven en este navegador. Guarda los archivos originales y vuelve a importarlos en <b>Voces y alarma</b>. El JSON no contiene voces ni blobs. En otro dispositivo se vuelven a asociar los audios; la inspección y las pruebas nativas quedan pendientes.</p>
     <p>El ZIP contiene el programa. Tus datos viven en IndexedDB, asociados al navegador, su perfil y la dirección con su puerto. Borrar los datos del sitio o usar navegación privada puede hacer que los pierdas.</p></section>`;
   root.querySelector('#export-data').onclick=async()=>{try{download(await read(),ctx.day);}catch(e){ctx.flash(e.message);}};
+  root.querySelector('#export-before').onclick=async()=>{try{const previous=await readBeforeMigration();if(!previous)throw Error('No hay una copia previa de migración en este dispositivo.');download(previous,ctx.day,'NEUROX-antes-actualizacion-',true);}catch(e){ctx.flash(e.message);}};
   const panel=root.querySelector('#import-preview');
   let selection=0;
   root.querySelector('#import-data').onchange=async e=>{

@@ -1,7 +1,8 @@
+import * as Daily from './daily.js';
 import {guideFor} from './plan.js';
-import {language} from './plantilla.js';
-import { esc, icon, weekDay, dayShift } from './shared.js';
-import {availablePoetry, beginPoetry, renderChallenge, validPoetryRecord, validPoetryDays} from './poetry.js';
+import {iphoneAccess,language} from './plantilla.js';
+import { esc, icon, weekDay, dayShift, todayKey } from './shared.js';
+import {availablePoetry, beginPoetry, renderChallenge, validPoetryRecord, validPoetryDays, poemReadingHTML} from './poetry.js';
 import {confirmFields,readConfirmation,openRecord,warmupResource,validMovement} from './record-edit.js';
 
 const labels = { full: 'Meta completa', minimum: 'Versión mínima', returned: 'Retomado', rest: 'Descanso planificado', missed: 'No realizado' };
@@ -237,6 +238,42 @@ function hero(activity, focus) {
 function showRecord(ctx, record) {
   openRecord(ctx, record, labels, openDialog, validRecord);
 }
+function openIphoneAccess(ctx) {
+  const {url,qrPng}=iphoneAccess;
+  const dialog=openDialog(ctx,'Escanea y abre NEUROX en tu iPhone',`
+    <div class="iphone-qr"><img src="${esc(qrPng)}" alt="Código QR para abrir NEUROX en el iPhone"></div>
+    <div class="iphone-link">
+      <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>
+      <button type="button" class="btn" data-copy-link>${icon('copy',16)} Copiar enlace</button>
+      <span role="status" aria-live="polite"></span>
+    </div>
+    <p>Abre la Cámara del iPhone, apunta al QR y toca el enlace. Ábrelo en Safari. Después pulsa Compartir → Añadir a pantalla de inicio → Abrir como app web → Añadir</p>
+    <p class="field-hint">Si se abre otro navegador, copia el enlace y ábrelo en Safari</p>
+    <p class="iphone-note">Este QR abre la aplicación. Tu plan y tus voces se trasladan por separado</p>`);
+  dialog.classList.add('iphone-dialog');
+  dialog.querySelector('.pd-close').textContent='Cerrar';
+  const status=dialog.querySelector('[role="status"]');
+  dialog.querySelector('[data-copy-link]').onclick=async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+      status.textContent='Enlace copiado.';
+    } catch {
+      const link=dialog.querySelector('a');
+      link.focus();
+      const selected=document.createRange();
+      selected.selectNodeContents(link);
+      const selection=getSelection();
+      selection.removeAllRanges();
+      selection.addRange(selected);
+      status.textContent='Enlace seleccionado. Pulsa ⌘C para copiarlo.';
+    }
+  };
+  dialog.addEventListener('close',() => {
+    if (!ctx.root.querySelector('[data-open-iphone]')) return;
+    if (dialog.dataset.refresh && !ctx.data.session) renderToday(ctx);
+    ctx.root.querySelector('[data-open-iphone]')?.focus({preventScroll:true});
+  },{once:true});
+}
 function agendaHtml(items, records, selected, day) {
   if (!items.length) return '<p class="muted">Puedes añadir franjas en Plan.</p>';
   return items.map(item => {
@@ -251,7 +288,19 @@ function agendaHtml(items, records, selected, day) {
 }
 export function renderToday(ctx) {
   clearInterval(timerInterval);
-  if (ctx.data.session) return renderSession(ctx, ctx.data.session);
+  const iphoneDialog=ctx.root.querySelector('dialog.iphone-dialog[open]');
+  if (ctx.data.session) {
+    iphoneDialog?.close();
+    return renderSession(ctx, ctx.data.session);
+  }
+  if (iphoneDialog) {
+    iphoneDialog.dataset.refresh='pending';
+    return;
+  }
+  if(dailyEnabled(ctx.data)){
+    if(ctx.day>=ctx.data.settings.startDate&&ctx.day<=todayKey(ctx.data.settings.zone)&&!ctx.data.daily?.days?.[ctx.day])return ctx.save(data=>Daily.snapshotDay(data,ctx.day)).then(()=>renderDailyToday(ctx));
+    return renderDailyToday(ctx);
+  }
   const { settings, records } = ctx.data;
   const poemInProgress=Object.values(records).find(r=>r.poetry?.state==='open');
   const items = agenda(ctx.data, ctx.day);
@@ -264,11 +313,13 @@ export function renderToday(ctx) {
   const tip = tips.length ? tips[calendarNumber % tips.length] : null;
   const tipCard = settings.showTip && tip ? '<article class="tip-card"><span class="tip-glyph">' + icon('lightbulb', 22) + '</span><p class="eyebrow">Consejo del día</p><p class="tip-text">' + esc(tip.text) + '</p><span class="tip-moment">' + esc(tip.moment) + '</span></article>' : '';
   const beforePlan = ctx.day < settings.startDate ? '<p class="before-plan">' + icon('calendar', 14) + ' Inicio previsto el ' + esc(dayLabel(settings.startDate)) + '. Hoy puedes practicar por anticipado.</p>' : '';
-  ctx.root.innerHTML = '<header class="page-head today-head"><div><h1>Hoy</h1><p class="day-date">' + esc(ctx.dateLabel) + '</p>' + beforePlan + '</div></header>' +
+  const iphoneButton=iphoneAccess ? '<button type="button" class="btn iphone-open" data-open-iphone aria-haspopup="dialog">'+icon('globe',17)+' Abrir en mi iPhone</button>' : '';
+  ctx.root.innerHTML = '<header class="page-head today-head"><div><h1>Hoy</h1><p class="day-date">' + esc(ctx.dateLabel) + '</p>' + beforePlan + '</div>'+iphoneButton+'</header>' +
     (next ? hero(next, settings.focusMinutes) : '<article class="next-practice day-closed"><div class="next-text"><div class="next-kicker"><i></i> PRÁCTICAS DE HOY</div><h2>' + (tracked.length ? 'Jornada registrada' : 'Día libre') + '</h2><p>' + (tracked.length ? 'Puedes consultar cada registro en tu agenda.' : 'Tu plan deja este día libre de bloques de práctica.') + '</p></div></article>') +
     (next?.kind === 'movement' ? warmupResource(settings) : '') +
     '<div class="today-grid"><section class="card agenda-card"><div class="section-title"><h2>Agenda de hoy</h2><span class="agenda-count">' + tracked.length + ' prácticas</span></div><div class="agenda-rows">' +
     agendaHtml(items, records, next, ctx.day) + '</div></section><div class="today-side"><article class="card today-count"><div class="section-title"><h2>Metas completas</h2>' + icon('flag', 18) + '</div><div class="count-value">' + done + '<small> / ' + tracked.length + '</small></div><progress aria-label="Metas completas hoy" max="' + (tracked.length || 1) + '" value="' + done + '"></progress><p>Prácticas con objetivo completo hoy</p></article>' + tipCard + '</div></div>';
+  observed(ctx.root.querySelector('[data-open-iphone]'),'click',()=>openIphoneAccess(ctx),ctx);
   if (poemInProgress) {
     const resume=document.createElement('button');
     resume.type='button';resume.className='btn';resume.dataset.resumePoem='';
@@ -454,6 +505,7 @@ export function renderProgress(ctx) {
     textarea('Qué me funcionó y qué cambiaría', 'note', review?.note ?? '') + '<p class="field-hint">Duraciones para considerar: ' + ctx.data.settings.steps.map(n => esc(n)).join(', ') + ' min. Elige tu propio ritmo en Plan.</p><div class="row"><button class="btn primary" type="submit">Guardar revisión</button><button class="btn quiet" type="button" data-plan>Editar plan</button></div></form></section></div>' +
     '<section class="card history-card"><h2>Historial</h2>' + (history || '<p class="muted">Tus decisiones de estos ' + progressWindow + ' días aparecerán aquí.</p>') +
     '<details><summary>Consultar otra fecha</summary><label class="field">Fecha del registro<input type="date" data-history-day></label><div data-history-results aria-live="polite"></div></details></section>';
+  if(dailyEnabled(ctx.data)){const panel=document.createElement('div');panel.className='daily-progress-section';panel.innerHTML=dailyProgressHTML(ctx.data,ctx.day)+dailyHistoryHTML(ctx.data);ctx.root.querySelector('.page-head').after(panel);panel.querySelectorAll('[data-daily-history]').forEach(b=>observed(b,'click',()=>openDailyHistory(ctx,b.dataset.dailyHistory),ctx));}
   ctx.root.querySelectorAll('[data-window]').forEach(b => observed(b, 'click', () => { progressWindow = Number(b.dataset.window); renderProgress(ctx); }, ctx));
   const historyPanel = ctx.root.querySelector('.history-card');
   observed(historyPanel, 'click', e => {
@@ -496,6 +548,7 @@ async function saveReward(ctx, key) {
     ensureFree(data);
     if (data.rewards[key]) return;
     const record = data.records[key];
+    if(dailyEnabled(data)&&record?.day>=data.settings.startDate)throw new Error('El nuevo plan entrega una sola recompensa desde el cierre diario.');
     if (!canEarnReward(record)) throw new Error('Confirma lo practicado antes de guardar una propuesta.');
     const latest = Object.values(data.rewards).sort((a,b) => b.createdAt - a.createdAt)[0];
     const topics=guideFor(data.settings).rewardTopics;
@@ -525,6 +578,7 @@ function startExploration(ctx, key) {
       ensureFree(data);
       const reward = data.rewards[key];
       if (!reward || (reward.usedDay && reward.usedDay !== ctx.day)) throw new Error('Esta exploración ya se utilizó.');
+      if (Object.values(data.daily?.days||{}).some(d=>d.reward?.usedDay===ctx.day))throw new Error('Ya elegiste la exploración de hoy.');
       if (Object.entries(data.rewards).some(([k, r]) => k !== key && r.usedDay === ctx.day)) throw new Error('Ya elegiste la exploración de hoy.');
       reward.usedDay = ctx.day;
     });
@@ -536,8 +590,8 @@ function startExploration(ctx, key) {
 export function renderRewards(ctx) {
   if (ctx.data.session) return ctx.go('today');
   const rewards = Object.entries(ctx.data.rewards).sort((a,b) => b[1].createdAt - a[1].createdAt);
-  const eligible = Object.entries(ctx.data.records).filter(([k, r]) => canEarnReward(r) && !ctx.data.rewards[k]).sort((a,b) => b[1].updatedAt - a[1].updatedAt);
-  const usedToday = rewards.some(([,r]) => r.usedDay === ctx.day);
+  const eligible = Object.entries(ctx.data.records).filter(([k, r]) => canEarnReward(r) && !ctx.data.rewards[k] && (!dailyEnabled(ctx.data)||r.day<ctx.data.settings.startDate)).sort((a,b) => b[1].updatedAt - a[1].updatedAt);
+  const usedToday = rewards.some(([,r]) => r.usedDay === ctx.day)||Object.values(ctx.data.daily?.days||{}).some(d=>d.reward?.usedDay===ctx.day);
   const queue = rewards.filter(([,r]) => !r.usedDay || r.usedDay === ctx.day);
   const archived = rewards.filter(([,r]) => r.usedDay && r.usedDay !== ctx.day);
   const label = (r) => ctx.data.records[keyFor(r.day,r.habitId)]?.name ?? r.habitId;
@@ -548,6 +602,7 @@ export function renderRewards(ctx) {
     '<section class="card reward-card"><h2>Prácticas con recompensa disponible</h2>' +
     (eligible.length ? eligible.map(([k,r]) => '<div class="reward-row"><span class="agenda-icon">' + activityIcon(r,18) + '</span><div><strong>' + esc(r.name) + '</strong><small>' + dayLabel(r.day) + ' · ' + labels[r.status] + '</small></div><button class="btn quiet" data-generate="' + esc(k) + '">Guardar propuesta</button></div>').join('') : '<p class="muted">Puedes guardar una propuesta después de una meta, un mínimo o un regreso con práctica confirmada.</p>') +
     '</section>' + (archived.length ? '<details class="card reward-card"><summary>Exploraciones anteriores (' + archived.length + ')</summary>' + archived.map(([,r]) => '<p>' + esc(r.topic) + ' · ' + dayLabel(r.usedDay) + '</p>').join('') + '</details>' : '');
+  if(dailyEnabled(ctx.data)){const panel=document.createElement('div');panel.innerHTML=dailyRewardCards(ctx.data,ctx.day);ctx.root.querySelector('.page-head').after(panel);panel.querySelectorAll('[data-daily-view]').forEach(b=>observed(b,'click',()=>viewPrompt(ctx,Daily.getDay(ctx.data,b.dataset.dailyView).reward),ctx));panel.querySelectorAll('[data-daily-use]').forEach(b=>observed(b,'click',async()=>{const day=b.dataset.dailyUse;await ctx.save(data=>Daily.markDailyRewardUsed(data,day,ctx.day));await ctx.refresh();viewPrompt(ctx,Daily.getDay(ctx.data,day).reward);},ctx));}
   ctx.root.querySelectorAll('[data-generate]').forEach(b => observed(b, 'click', () => saveReward(ctx, b.dataset.generate), ctx));
   ctx.root.querySelectorAll('[data-explore]').forEach(b => observed(b, 'click', () => startExploration(ctx, b.dataset.explore), ctx));
   ctx.root.querySelectorAll('[data-view]').forEach(b => observed(b, 'click', () => viewPrompt(ctx, ctx.data.rewards[b.dataset.view]), ctx));
@@ -600,3 +655,106 @@ export function validatePracticeData(data) {
   }
   return Object.entries(data.reviews).every(([d, r]) => validDate(d) && dict(r) && r.day === d && ['mantener','reducir','ajustar'].includes(r.decision) && textValue(r.note,600) && uint(r.dateSaved));
 }
+
+// Daily decisions are explicit. Practice timers and audio never call answerDay.
+const dailyEnabled = data => Boolean(data.settings.dailyPlan?.activities?.length);
+const dailyStatuses={open:'Sin cierre',complete:'Día completo','recovery-pending':'Poesía pendiente',recovered:'Día recuperado',adapted:'Día adaptado',empty:'Sin actividades evaluables'};
+const dailyAnswerLabel=a=>!a||a.status==='pending'?'Pendiente':a.status==='yes'?(a.mode==='minimum'?'Sí · mínimo':'Sí'):a.status==='rest'?'Descanso necesario':a.mode==='minimum'?'No · mínimo alternativo':'No';
+function dailyPeriod(row){return {morning:'Mañana',afternoon:'Tarde',night:'Noche'}[row.period]||row.period||'Mi día';}
+function dailyTime(row){return row.cue || (row.start?(row.start+(row.end?'–'+row.end:'')):'Horario por configurar');}
+function dayEvaluation(day){return day.evaluation||{scheduled:day.snapshot.filter(x=>x.scheduled).length,yes:0,no:0,pending:0,rest:0,missing:[]};}
+function dailyProgressHTML(data,day){
+  const s=Daily.summary(data,day);
+  return '<section class="card daily-progress" data-challenge-progress><div class="section-title"><h2>Días completos de mi reto</h2><span>'+esc(new Intl.NumberFormat(language,{maximumFractionDigits:3}).format(s.percent))+' %</span></div><p class="completion-total"><b>'+s.complete+' / '+s.total+'</b> fechas con todas las metas previstas en Sí</p><progress max="'+Math.max(1,s.total)+'" value="'+s.complete+'" aria-label="Días completos de mi reto"></progress><div class="daily-counts"><span><b>'+s.complete+'</b> completos</span><span><b>'+s.recovered+'</b> recuperados</span><span><b>'+s.adapted+'</b> adaptados</span><span><b>'+s.withoutClosure+'</b> sin cierre hasta hoy</span><span><b>'+s.future+'</b> por venir</span></div><p class="field-hint">'+esc(dayLabel(s.startDate))+' – '+esc(dayLabel(s.endDate))+' · Solo un cierre completo por fecha avanza esta barra. Recuperados y adaptados se reconocen por separado.</p></section>';
+}
+function dailyGoalsHTML(settings){
+  return '<section class="card daily-goals"><h2>Mis objetivos a largo plazo</h2><p class="field-hint">Son aspiraciones. La meta pequeña de cada fila es lo previsto para ese día.</p><ul>'+guideFor(settings).goals.map(([name,note])=>'<li><strong>'+esc(name)+'</strong><span>'+esc(note)+'</span></li>').join('')+'</ul></section>';
+}
+function dailyRowsHTML(day,disabled=false){
+  let last='';
+  return day.snapshot.map(row=>{
+    const period=dailyPeriod(row),heading=period!==last?'<h3 class="daily-period">'+esc(period)+'</h3>':'';last=period;
+    const a=day.answers[row.id],label=row.scheduled?dailyAnswerLabel(a):'Descanso programado';
+    const criterion=row.criterion||row.target||row.minimum;
+    return heading+'<article class="daily-row'+(!row.scheduled?' not-scheduled':'')+'" data-daily-row="'+esc(row.id)+'"><div class="daily-row-head"><span class="agenda-icon ai-'+esc(row.kind)+'">'+activityIcon(row,18)+'</span><div><h4>'+esc(row.name)+'</h4><small>'+esc(dailyTime(row))+(row.sharedBlock?' · Bloque compartido':'')+'</small></div><span class="daily-status" data-daily-status>'+esc(label)+'</span></div><p class="daily-criterion">'+esc(criterion)+(row.plannedMode==='minimum'?' · Mínimo previsto':'')+'</p>'+(row.scheduled?'<div class="daily-choice" aria-label="Respuesta para '+esc(row.name)+'"><button type="button" class="btn" data-daily-answer="yes" data-id="'+esc(row.id)+'" aria-pressed="'+(a?.status==='yes')+'"'+(disabled?' disabled':'')+'>'+(row.plannedMode==='minimum'?'Sí · mínimo':'Sí')+'</button><button type="button" class="btn" data-daily-answer="no" data-id="'+esc(row.id)+'" aria-pressed="'+(a?.status==='no')+'"'+(disabled?' disabled':'')+'>No</button><button type="button" class="btn quiet" data-daily-correct="'+esc(row.id)+'"'+(disabled?' disabled':'')+'>Corregir / detalle</button></div>':'<p class="field-hint">Fuera del total evaluable. No necesitas marcar una respuesta.</p>')+'</article>';
+  }).join('');
+}
+async function saveDailyAnswer(ctx,day,row,status,opts={}){
+  const current=Daily.getDay(ctx.data,day).answers[row.id];
+  if(current?.status===status&&(!opts.mode||opts.mode===current.mode))return;
+  if(current&&current.status!=='pending'&&!opts.confirmed&&!confirm('¿Corregir la respuesta de «'+row.name+'»? Se conservará la revisión y se recalculará solo este día.'))return;
+  await ctx.save(data=>Daily.answerDay(data,day,row.id,status,{...opts,mode:opts.mode||row.plannedMode||'full'}));
+  await ctx.refresh();
+  ctx.flash('Respuesta guardada.');
+}
+function correctDailyAnswer(ctx,day,row){
+  const entry=Daily.getDay(ctx.data,day),a=entry.answers[row.id];
+  const dialog=openDialog(ctx,'Corregir · '+row.name,'<p class="pd-sub">'+esc(dayLabel(day))+' · '+esc(row.criterion||row.target||row.minimum)+'</p><form class="form-stack"><label class="field">Respuesta<select name="response">'+[['pending','Pendiente'],['yes',row.plannedMode==='minimum'?'Sí · mínimo previsto':'Sí · meta prevista'],['no','No'],['rest','Descanso necesario'],...(row.plannedMode==='minimum'?[]:[['alternative','Mínimo como alternativa · no acredita la meta completa']])].map(([v,t])=>option(v,t,v===(a?.mode==='minimum'&&a.status==='no'?'alternative':a?.status||'pending'))).join('')+'</select></label>'+textarea('Nota o motivo de la corrección','note',a?.note||'')+'<p class="field-hint">El mínimo solo cuenta como Sí si ya era la meta prevista. Una alternativa conserva su etiqueta.</p><button type="submit" class="btn primary">Guardar corrección</button></form>');
+  bindSubmit(ctx,dialog,async f=>{
+    const selected=f.get('response'),status=selected==='alternative'?'no':selected;
+    await ctx.save(data=>Daily.answerDay(data,day,row.id,status,{mode:selected==='alternative'?'minimum':row.plannedMode||'full',note:getText(f,'note')}));
+    dialog.close();await ctx.refresh();ctx.flash('Corrección guardada; los otros días no cambian.');
+  });
+}
+function dailyPoetryDialog(ctx,day){
+  const initial=Daily.getDay(ctx.data,day),p=initial.poetry;
+  if(!p)return;
+  const dialog=openDialog(ctx,'Poesía para recuperar el día',''),poem=p.poem;
+  const voice=Object.values(ctx.data.voices).find(v=>v.hash===poem.audioHash);
+  const content=document.createElement('div');dialog.append(content);
+  content.innerHTML='<p class="pd-sub">'+esc(dayLabel(day))+' · Un solo reto para este día.</p>'+poemReadingHTML(poem)+'<ol><li>Lee el significado y el vocabulario.</li><li>Lee en voz alta con calma. Como mínimo, elige una línea o estrofa.</li><li>Repite una vez y conserva una idea con tus palabras.</li></ol>'+(voice?'<button type="button" class="btn quiet" data-daily-audio>Escuchar mi audio</button><div data-daily-player></div>':'<p class="field-hint">El audio es opcional. Puedes leer sin él.</p>')+'<form class="form-stack"><label class="field">Duración propuesta (min)<select name="target">'+[2,3].map(n=>option(n,String(n),n===p.targetMinutes)).join('')+'</select></label><label><input type="checkbox" name="oneLine"'+(p.oneLine?' checked':'')+'> Hice un fragmento o una estrofa</label>'+field('Minutos reales de lectura','actual','type="number" min="0.01" max="1440" step="any" required')+textarea('Idea o nota de esta lectura','note',p.note||'')+'<button type="submit" class="btn primary">Poesía realizada</button></form><button type="button" class="btn quiet" data-daily-pause>Pausar reto</button><p class="field-hint">La lectura no cambia las respuestas No ni inventa actividades realizadas.</p>';
+  let audioTools;
+  if(voice)observed(content.querySelector('[data-daily-audio]'),'click',async()=>{audioTools=await import('./voices.js');if(dialog.open)await audioTools.listenTo(ctx,voice,content.querySelector('[data-daily-player]'));},ctx);
+  dialog.addEventListener('close',()=>audioTools?.stopAudio(),{once:true});
+  observed(content.querySelector('[data-daily-pause]'),'click',async()=>{await ctx.save(data=>Daily.pauseDailyPoetry(data,day));dialog.close();await ctx.refresh();ctx.flash('Reto pausado. No se acumula otra penalización.');},ctx);
+  bindSubmit(ctx,content,async f=>{
+    await ctx.save(data=>{Daily.updateDailyPoetry(data,day,{targetMinutes:Number(f.get('target')),oneLine:f.has('oneLine'),note:getText(f,'note')});Daily.completeDailyPoetry(data,day,{minutes:Number(f.get('actual')),oneLine:f.has('oneLine'),note:getText(f,'note')});});
+    dialog.close();await ctx.refresh();ctx.flash('Día recuperado. Tus respuestas originales se conservan.');
+  });
+}
+function dailyCloseHTML(day,disabled){
+  const e=dayEvaluation(day),missing=day.snapshot.filter(x=>e.missing.includes(x.id));
+  return '<section class="card daily-close"><h2>Cerrar mi día</h2><p class="daily-summary" data-daily-summary>'+e.yes+' Sí · '+e.no+' No · '+e.rest+' descanso necesario · '+e.pending+' pendientes · '+e.scheduled+' evaluables</p><p><strong>'+esc(dailyStatuses[day.status]||day.status)+'</strong></p>'+(missing.length?'<p class="field-hint">Faltan: '+missing.map(x=>esc(x.name)).join(', ')+'. Se conservan tus respuestas; todavía no hay cierre ni recompensa.</p>':'')+'<div class="row"><button type="button" class="btn primary" data-daily-close'+(disabled?' disabled':'')+'>Cerrar mi día</button>'+(['recovery-pending','recovered'].includes(day.status)&&day.poetry?.state!=='done'?'<button type="button" class="btn" data-daily-poetry'+(disabled?' disabled':'')+'>'+(day.poetry?.state==='paused'?'Retomar poesía':'Leer poesía en inglés')+'</button>':'')+(day.reward?.eligible?'<button type="button" class="btn" data-daily-reward>Ver recompensa diaria</button>':'')+'</div><p class="field-hint">Un cierre completo, recuperado o adaptado puede recibir una sola recompensa diaria. El descanso necesario permanece como excepción.</p></section>';
+}
+function bindDailyRows(ctx,root,day,entry){
+  root.querySelectorAll('[data-daily-answer]').forEach(b=>observed(b,'click',()=>saveDailyAnswer(ctx,day,entry.snapshot.find(x=>x.id===b.dataset.id),b.dataset.dailyAnswer),ctx));
+  root.querySelectorAll('[data-daily-correct]').forEach(b=>observed(b,'click',()=>correctDailyAnswer(ctx,day,entry.snapshot.find(x=>x.id===b.dataset.dailyCorrect)),ctx));
+  observed(root.querySelector('[data-daily-close]'),'click',async()=>{
+    await ctx.save(data=>Daily.closeDay(data,day));await ctx.refresh();const saved=Daily.getDay(ctx.data,day);
+    ctx.flash(saved.status==='open'?'Quedan respuestas pendientes. No se ha concedido una recompensa.':dailyStatuses[saved.status]||'Cierre guardado.');
+    if(saved.status==='recovery-pending')dailyPoetryDialog(ctx,day);
+  },ctx);
+  observed(root.querySelector('[data-daily-poetry]'),'click',()=>dailyPoetryDialog(ctx,day),ctx);
+  observed(root.querySelector('[data-daily-reward]'),'click',()=>viewPrompt(ctx,Daily.getDay(ctx.data,day).reward),ctx);
+}
+function renderDailyToday(ctx){
+  const cfg=ctx.data.settings.dailyPlan,preview=ctx.day<ctx.data.settings.startDate,day=preview?ctx.data.settings.startDate:ctx.day;
+  const entry=Daily.getDay(ctx.data,day),e=dayEvaluation(entry),next=entry.snapshot.find(x=>x.scheduled&&(!entry.answers[x.id]||entry.answers[x.id].status==='pending'));
+  const iphoneButton=iphoneAccess?'<button type="button" class="btn iphone-open" data-open-iphone aria-haspopup="dialog">'+icon('globe',17)+' Abrir en mi iPhone</button>':'';
+  const tips=ctx.data.settings.tips,index=Math.floor(Date.parse(ctx.day+'T12:00:00Z')/86400000),tip=tips[index%tips.length];
+  ctx.root.innerHTML='<header class="page-head today-head"><div><h1>Hoy</h1><p class="day-date">'+esc(ctx.dateLabel)+'</p>'+(preview?'<p class="before-plan">Inicio previsto: '+esc(dayLabel(day))+'. Vista previa: las respuestas se habilitan en esa fecha.</p>':'')+'</div>'+iphoneButton+'</header>'+
+    '<article class="next-practice daily-next"><div class="next-text"><div class="next-kicker"><i></i> SIGUIENTE ACCIÓN</div><h2>'+esc(next?.name||(e.pending?'Elegir mi siguiente paso':'Revisar y cerrar mi día'))+'</h2><p>'+esc(next?(next.criterion||next.target||next.minimum):'Consulta el resumen y confirma lo que realmente hiciste.')+'</p><div class="hero-meta"><span>'+icon('clock',15)+' '+esc(next?dailyTime(next):dayLabel(day))+'</span></div>'+(next?.sharedBlock?'<p class="field-hint">Las comprobaciones de este bloque comparten el mismo tiempo; no se añaden minutos.</p>':'')+(!preview&&next&&['reading','english'].includes(next.kind)&&!ctx.data.records[keyFor(ctx.day,next.id)]?'<div class="hero-actions"><button type="button" class="btn nx-start" data-daily-practice>Practicar con temporizador</button><button type="button" class="btn nx-min" data-daily-minimum>Practicar mínimo</button></div>':'')+'<p class="field-hint">Escuchar o terminar el cronómetro no marca la casilla. Tu confirmación es manual.</p></div></article>'+
+    dailyGoalsHTML(ctx.data.settings)+(next?.kind==='movement'?warmupResource(ctx.data.settings):'')+
+    '<section class="card daily-list"><div class="section-title"><h2>Lista del día</h2><span>'+e.scheduled+' actividades evaluables</span></div>'+dailyRowsHTML(entry,preview)+'</section>'+dailyPreparationsHTML(ctx.data.settings,day)+dailyCloseHTML(entry,preview)+dailyProgressHTML(ctx.data,ctx.day)+(ctx.data.settings.showTip&&tip?'<article class="tip-card"><p class="eyebrow">Consejo del día</p><p class="tip-text">'+esc(tip.text)+'</p><span class="tip-moment">'+esc(tip.moment)+'</span></article>':'');
+  observed(ctx.root.querySelector('[data-open-iphone]'),'click',()=>openIphoneAccess(ctx),ctx);
+  observed(ctx.root.querySelector('[data-daily-plan]'),'click',()=>ctx.go('plan'),ctx);
+  bindDailyRows(ctx,ctx.root,day,entry);
+  observed(ctx.root.querySelector('[data-daily-practice]'),'click',()=>start(ctx,next,'full'),ctx);
+  observed(ctx.root.querySelector('[data-daily-minimum]'),'click',()=>start(ctx,next,'minimum'),ctx);
+  const oldPoem=Object.values(ctx.data.records).find(r=>r.poetry?.state==='open');
+  if(oldPoem){const button=document.createElement('button');button.type='button';button.className='btn';button.textContent='Continuar reto anterior · '+oldPoem.poetry.poem.title;ctx.root.querySelector('.page-head').append(button);observed(button,'click',()=>openRecovery(ctx,oldPoem),ctx);}
+}
+function openDailyHistory(ctx,day){
+  const entry=Daily.getDay(ctx.data,day),dialog=openDialog(ctx,'Mi día · '+dayLabel(day),dailyRowsHTML(entry,false)+dailyCloseHTML(entry,false));
+  dialog.classList.add('daily-history-dialog');bindDailyRows(ctx,dialog,day,entry);
+}
+function dailyHistoryHTML(data){
+  const days=Object.values(data.daily?.days||{}).sort((a,b)=>b.day.localeCompare(a.day));
+  return '<section class="card daily-history"><h2>Cierres de mi reto</h2><p class="field-hint">Cada día conserva su agenda y criterios originales. Corregir una respuesta recalcula solo ese día.</p>'+(days.length?days.map(d=>'<button type="button" class="history-line" data-daily-history="'+esc(d.day)+'"><strong>'+esc(dayLabel(d.day))+'</strong><em>'+esc(dailyStatuses[d.status]||d.status)+'</em></button>').join(''):'<p class="muted">Tus respuestas y cierres aparecerán aquí cuando los guardes.</p>')+'</section>';
+}
+function dailyRewardCards(data,day){
+  const entries=Object.values(data.daily?.days||{}).filter(d=>d.reward).sort((a,b)=>b.reward.createdAt-a.reward.createdAt);
+  return '<section class="card reward-card daily-rewards"><h2>Recompensa de cada día</h2><p class="field-hint">Una propuesta por día completo, recuperado o adaptado. Puedes guardarla para después.</p>'+(entries.length?entries.map(d=>'<article class="reward-row"><div><strong>'+esc(d.reward.topic)+'</strong><small>'+esc(dayLabel(d.day))+' · '+esc(dailyStatuses[d.status]||d.status)+(d.reward.usedDay?' · utilizada '+esc(dayLabel(d.reward.usedDay)):'')+'</small>'+(!d.reward.eligible?'<small>El día fue corregido. Se conserva la trazabilidad de esta propuesta.</small>':'')+'</div>'+((d.reward.eligible||d.reward.usedDay)?'<button class="btn quiet" type="button" data-daily-view="'+esc(d.day)+'">Ver prompt</button>'+(d.reward.eligible&&!d.reward.usedDay?'<button class="btn quiet" type="button" data-daily-use="'+esc(d.day)+'">Elegir para hoy</button>':''):'')+'</article>').join(''):'<p class="muted">Cierra tu día cuando termines de responder la lista.</p>')+'</section>';
+}
+
+function dailyPreparationsHTML(settings,day){const rows=(settings.dailyPlan.preparations||[]).filter(r=>r.days.includes(weekDay(day)));return rows.length?'<aside class="card daily-preparations"><h2>Preparación libre</h2>'+rows.map(r=>'<p><strong>'+esc(dailyTime(r))+'</strong> · '+esc(r.name)+'</p>').join('')+'<p class="field-hint">Es margen libre de preparación. No añade una obligación ni una casilla al total.</p><button type="button" class="btn quiet" data-daily-plan>Editar margen en Mi plan</button></aside>':'';}

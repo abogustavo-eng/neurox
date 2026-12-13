@@ -62,6 +62,10 @@ const originals=[
   id,title,lines,translation,words:[{term:t1,meaning:m1},{term:t2,meaning:m2}],audioHash:null
 }));
 
+export function poemReadingHTML(poem) {
+  return '<h3 lang="en">'+esc(poem.title)+'</h3><p lang="en">'+poem.lines.map(esc).join('<br>')+'</p><p>'+esc(poem.translation)+'</p><dl class="pd-list">'+poem.words.map(w=>'<div><dt lang="en">'+esc(w.term)+'</dt><dd>'+esc(w.meaning)+'</dd></div>').join('')+'</dl>';
+}
+
 export function defaultPoetry() {
   return {label:labels[0],minutes:3,poems:structuredClone(originals)};
 }
@@ -234,8 +238,7 @@ export function renderChallenge(ctx,initial,dialog) {
     const audioHash=libraryPoem && same(libraryPoem.lines,poem.lines) ? libraryPoem.audioHash : poem.audioHash;
     const voice=Object.values(ctx.data.voices).find(v=>v.hash===audioHash);
     box.innerHTML='<p class="pd-sub">'+esc(snapshot.name)+' · '+esc(attribution(poem))+'</p>'+
-      '<h3 lang="en">'+esc(poem.title)+'</h3><p lang="en">'+poem.lines.map(esc).join('<br>')+'</p>'+
-      '<p>'+esc(poem.translation)+'</p><dl class="pd-list">'+poem.words.map(w=>'<div><dt lang="en">'+esc(w.term)+'</dt><dd>'+esc(w.meaning)+'</dd></div>').join('')+'</dl>'+
+      poemReadingHTML(poem)+
       '<div class="row"><button type="button" class="btn quiet" data-other-poem>Elegir otro poema</button>'+
       (voice?'<button type="button" class="btn quiet" data-poem-audio>Escuchar mi audio</button>':'')+'</div>'+
       (voice?'<div data-player></div>':'<p class="field-hint">Puedes practicar sin audio. Asocia una grabación a este poema en Mi plan → Preferencias.</p>')+

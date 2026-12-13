@@ -3,6 +3,7 @@ import {todayKey,dayShift} from './shared.js';
 // Plantilla inicial compartida. Las fechas se calculan en el dispositivo.
 export const language='es';
 export const device='el iPhone';
+export const iphoneAccess = null;
 export const alarmDays=[];
 export const guide={
   "agendaTitle": "Organizar mi semana",
@@ -54,3 +55,5 @@ export function seed(habit,allDays) {
     plan:[habit('practica','Mi práctica','12:15','12:25','general','Dedicar un minuto a mi práctica')]
   };
 }
+
+export const personalUpdate=null;

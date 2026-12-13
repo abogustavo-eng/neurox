@@ -177,7 +177,7 @@ function alarmCard(data) {
       <li>Elige un fragmento de hasta 30 segundos. Vuelve a Mis canciones, selecciona el proyecto y usa Compartir → Tono. Escribe un nombre y exporta. <a href="https://support.apple.com/es-es/120692" target="_blank" rel="noopener noreferrer">Guía de GarageBand de Apple ↗</a></li>
       <li>En Reloj, abre Alarmas y toca +. Indica la hora, elige los días en Repetir y selecciona tu tono en Sonido. Guarda y comprueba que la alarma esté activada. <a href="https://support.apple.com/es-mx/guide/iphone/iph2909d3a74/ios" target="_blank" rel="noopener noreferrer">Guía de Reloj de Apple ↗</a></li>
       <li>Prueba el tono con una alarma cercana y la pantalla bloqueada. Después verifica el horario definitivo en Reloj y registra el resultado aquí.</li></ol>
-      <p>Reloj conserva el tono que elijas hasta que lo cambies allí. La web reproduce voces al tocarlas; con el iPhone bloqueado, la app cerrada o el Mac en reposo, usa Reloj para despertar.</p>
+      <p>Reloj conserva el tono que elijas hasta que lo cambies allí y sirve como respaldo opcional. La web reproduce voces al tocarlas; los avisos por hora se configuran y se prueban en Atajos del teléfono. Una alarma simultánea puede interferir con ellos.</p>
     </details>
     <div class="voice-test">
       <p data-test-info>${confirmed ? 'Has registrado la prueba para esta configuración.' : ready ? 'Confirma cuando hayas oído esta voz con el iPhone bloqueado y revisado la configuración en Reloj.' : 'Para registrar la prueba, importa una voz, asígnala a Despertar y selecciona al menos un día.'}</p>
@@ -284,7 +284,7 @@ function bindVoice(ctx, card, v) {
   });
   listenAsync(ctx, select('[data-delete]'), 'click', async () => {
     if (!confirm('¿Eliminar «' + v.name + '» y su archivo de este navegador? Comprueba que conservas el original.')) return;
-    await ctx.editAudio(data => { currentVoice(data, v); delete data.voices[v.id]; });
+    await ctx.editAudio(data => { currentVoice(data, v); delete data.voices[v.id]; for(const [id,a] of Object.entries(data.sequence?.assignments??{}))if(a.voiceId===v.id)data.sequence.assignments[id]={voiceId:null,inspection:null,configured:null,tested:null,note:'El audio asociado se retiró de este navegador. Conserva su original y vuelve a asociarlo cuando lo importes.'}; });
     await saved(ctx, 'Voz eliminada de este navegador.');
   });
 }
@@ -336,22 +336,23 @@ export function renderVoices(ctx) {
   const voices = Object.values(ctx.data.voices);
   const unique = new Map(voices.map(v => [v.hash, v.bytes]));
   const used = [...unique.values()].reduce((sum, n) => sum + n, 0);
-  ctx.root.innerHTML = `<div class="page-head"><h1>Voces y alarma</h1><p class="muted">Tus grabaciones y la configuración de Reloj del iPhone.</p></div>
+  ctx.root.innerHTML = `<div class="page-head"><h1>Voces y alarma</h1><p class="muted">Tus grabaciones, avisos nativos y respaldo opcional del teléfono.</p></div>
     <div class="voices-layout"><section class="card voice-library">
       <div class="voice-section-title"><h2>Biblioteca de voces</h2><span class="voice-meta">${sizeLabel(used)} en audio</span></div>
       <p>Carga una grabación tuya. El archivo se guarda en este navegador. Límite de 20 MiB por audio.</p>
-      <button type="button" class="btn primary" id="voice-import">Importar audio</button>
+      <div class="voice-actions"><button type="button" class="btn primary" id="voice-import">Importar audio</button><button type="button" class="btn quiet" id="voice-stop">Detener audio</button></div><p class="voice-meta">Detiene la reproducción de esta app. Los avisos que ejecute Atajos se controlan en el teléfono.</p>
       <input type="file" id="voice-new-file" hidden accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.aiff,.opus">
       <p class="voice-meta" id="voice-process" role="status"></p>
       <div class="voice-list">${voices.length ? voices.map(voiceCard).join('') : '<p class="voice-empty">Todavía no has importado voces.</p>'}</div>
       <details class="voice-guide"><summary>Guion para grabar el despertar</summary><blockquote>${esc(ctx.data.settings.wakeScript)}</blockquote>
       <button type="button" class="btn quiet" id="voice-plan">Editar en el plan</button></details>
-    </section>${alarmCard(ctx.data)}</div>`;
+    </section><div class="voice-native-panels">${sequenceCard(ctx.data)}<details class="card voice-guide"><summary>Respaldo opcional en Reloj</summary>${alarmCard(ctx.data)}</details></div></div>`;
   const root = ctx.root;
   const input = root.querySelector('#voice-new-file');
   const importButton = root.querySelector('#voice-import');
   root.querySelector('#voice-plan').onclick = () => ctx.go('plan');
   importButton.onclick = () => input.click();
+  root.querySelector('#voice-stop').onclick=()=>{stopAudio();ctx.flash('Audio de esta app detenido.');};
   listenAsync(ctx, input, 'change', async () => {
     const file = input.files[0];
     input.value = '';
@@ -377,4 +378,159 @@ export function renderVoices(ctx) {
   });
   root.querySelectorAll('[data-voice]').forEach(card => bindVoice(ctx, card, ctx.data.voices[card.dataset.voice]));
   bindAlarm(ctx, root);
+  bindSequence(ctx,root);
+}
+
+
+// Los avisos nativos son configuración privada. Ninguna acción de este panel
+// programa el teléfono ni confirma prácticas o respuestas de la agenda.
+const sequenceId = /^[a-zA-Z0-9_-]{1,100}$/;
+const plainSequence = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const finiteSeconds = (v, min=0) => Number.isFinite(v) && v >= min && v <= 3600;
+export function initialSequence() { return {version:1,assignments:{}}; }
+export function validNativeCues(cues) {
+  if (cues === undefined) return true;
+  if (!Array.isArray(cues) || cues.length > 30 || new Set(cues.map(c=>c?.id)).size !== cues.length) return false;
+  return cues.every(c => plainSequence(c) && sequenceId.test(c.id) && typeof c.title==='string' && c.title.trim() && c.title.length<=160
+    && typeof c.time==='string' && timePattern.test(c.time) && Array.isArray(c.days) && c.days.length>0 && c.days.length<=7
+    && c.days.every(d=>Number.isInteger(d)&&d>=0&&d<=6) && new Set(c.days).size===c.days.length
+    && typeof c.script==='string' && c.script.length<=6000 && ['wake','notice','closing'].includes(c.kind??'notice')
+    && (c.maxDurationSeconds===undefined || finiteSeconds(c.maxDurationSeconds,1))
+    && (c.constraints===undefined || plainSequence(c.constraints) && Object.entries(c.constraints).every(([key,v])=>
+      ['maxSeconds','totalSeconds','leadSeconds','speechMaxSeconds','tailMinSeconds'].includes(key)&&finiteSeconds(v,key==='totalSeconds'||key==='speechMaxSeconds'?1:0)))
+    && ((c.kind??'notice')!=='closing' || plainSequence(c.constraints) && ['totalSeconds','leadSeconds','speechMaxSeconds','tailMinSeconds'].every(k=>finiteSeconds(c.constraints[k],k==='totalSeconds'||k==='speechMaxSeconds'?1:0)) && c.constraints.leadSeconds+c.constraints.speechMaxSeconds+c.constraints.tailMinSeconds<=c.constraints.totalSeconds)
+    && ((c.kind??'notice')!=='wake' || c.maxDurationSeconds!==undefined || c.constraints?.maxSeconds!==undefined));
+}
+function validSequenceStamp(stamp) {
+  return stamp===null || (plainSequence(stamp) && Object.keys(stamp).length===2 && typeof stamp.fingerprint==='string'
+    && stamp.fingerprint.length>0 && stamp.fingerprint.length<=12000 && Number.isSafeInteger(stamp.at) && stamp.at>0);
+}
+function validInspection(value) {
+  if (value===null || value===undefined) return true;
+  return plainSequence(value) && /^[0-9a-f]{64}$/.test(value.hash) && typeof value.fingerprint==='string' && value.fingerprint.length<=12000
+    && Number.isSafeInteger(value.at) && value.at>0 && typeof value.valid==='boolean'
+    && ['duration','leadingSilence','trailingSilence','activeStart','activeEnd','speechSpan'].every(k=>finiteSeconds(value[k]))
+    && Array.isArray(value.issues) && value.issues.length<=20 && value.issues.every(s=>typeof s==='string'&&s.length<=1000)
+    && (value.format===undefined || typeof value.format==='string'&&value.format.length<=100);
+}
+export function validSequence(sequence,voices) {
+  if (!plainSequence(sequence) || sequence.version!==1 || Object.keys(sequence).some(k=>!['version','assignments'].includes(k))
+      || !plainSequence(sequence.assignments) || Object.keys(sequence.assignments).length>100) return false;
+  return Object.entries(sequence.assignments).every(([id,a])=>sequenceId.test(id) && plainSequence(a)
+    && Object.keys(a).every(k=>['voiceId','inspection','configured','tested','note'].includes(k))
+    && (a.voiceId===null || typeof a.voiceId==='string'&&sequenceId.test(a.voiceId)&&(!voices||Object.hasOwn(voices,a.voiceId)))
+    && validInspection(a.inspection) && validSequenceStamp(a.configured??null) && validSequenceStamp(a.tested??null)
+    && (a.note===undefined || typeof a.note==='string'&&a.note.length<=1000));
+}
+function cueList(data) { return data.settings.nativeCues??[]; }
+function cueAssignment(data,id) { return data.sequence?.assignments?.[id]??{voiceId:null,inspection:null,configured:null,tested:null,note:''}; }
+function cueConstraints(cue) { return {...(cue.constraints??{}),...(cue.maxDurationSeconds===undefined?{}:{maxSeconds:cue.maxDurationSeconds})}; }
+export function sequenceFingerprint(data,cue) {
+  const a=cueAssignment(data,cue.id),v=data.voices[a.voiceId];
+  return JSON.stringify([cue.id,data.settings.zone,cue.time,[...cue.days].sort((a,b)=>a-b),cue.script,cue.kind??'notice',
+    cueConstraints(cue),v?.id??null,v?.hash??null,v?.duration??null,v?.bytes??null]);
+}
+export function sequenceStatus(data,cue) {
+  const a=cueAssignment(data,cue.id),voice=data.voices[a.voiceId],fingerprint=sequenceFingerprint(data,cue);
+  if (!voice) return {state:'missing',label:'Pendiente de archivo',voice:null,prepared:false,configured:false,tested:false};
+  const inspection=a.inspection,checked=inspection?.fingerprint===fingerprint && inspection.hash===voice.hash;
+  const prepared=Boolean(checked&&inspection.valid);
+  const configured=prepared&&a.configured?.fingerprint===fingerprint;
+  const tested=configured&&a.tested?.fingerprint===fingerprint;
+  return {state:tested?'tested':configured?'configured':prepared?'prepared':'unverified',
+    label:tested?'Probado en iPhone bloqueado':configured?'Configurado por mí':prepared?'Preparado':'Archivo pendiente de verificar',
+    voice,inspection:checked?inspection:null,prepared,configured,tested};
+}
+
+// Se analizan muestras PCM decodificadas; una duración correcta por sí sola no
+// acredita los silencios. El umbral deja pasar únicamente silencio técnico tenue.
+export function inspectDecodedAudio(buffer,constraints={}) {
+  const issues=[],duration=buffer.duration,sampleRate=buffer.sampleRate,length=buffer.length;
+  if (!Number.isFinite(duration)||duration<=0||!Number.isFinite(sampleRate)||sampleRate<=0||!Number.isSafeInteger(length)||length<=0)
+    throw new Error('No hay audio PCM verificable.');
+  const channels=Array.from({length:buffer.numberOfChannels},(_,n)=>buffer.getChannelData(n));
+  if (!channels.length) throw new Error('No hay canales de audio.');
+  let first=-1,last=-1;
+  for(let i=0;i<length;i++){
+    let active=false;
+    for(const channel of channels)if(Math.abs(channel[i])>0.0001){active=true;break;}
+    if(active){if(first<0)first=i;last=i;}
+  }
+  const activeStart=first<0?duration:first/sampleRate,activeEnd=last<0?duration:(last+1)/sampleRate;
+  const leadingSilence=activeStart,trailingSilence=first<0?duration:Math.max(0,duration-activeEnd),speechSpan=first<0?0:activeEnd-activeStart;
+  const tolerance=0.04;
+  if(first<0)issues.push('No se detectó contenido audible; un archivo silencioso no sustituye a la grabación.');
+  if(constraints.maxSeconds!==undefined&&duration>constraints.maxSeconds+tolerance)issues.push('La duración supera el margen de '+constraints.maxSeconds+' segundos. Necesita una grabación más breve.');
+  if(constraints.totalSeconds!==undefined&&Math.abs(duration-constraints.totalSeconds)>tolerance)issues.push('El montaje debe durar '+constraints.totalSeconds+' segundos completos.');
+  if(constraints.leadSeconds!==undefined&&Math.abs(leadingSilence-constraints.leadSeconds)>tolerance)issues.push('El inicio del contenido audible no coincide con los '+constraints.leadSeconds+' segundos de silencio inicial.');
+  if(constraints.speechMaxSeconds!==undefined&&speechSpan>constraints.speechMaxSeconds+tolerance)issues.push('El tramo audible supera '+constraints.speechMaxSeconds+' segundos; usa una grabación más breve sin cortar palabras.');
+  if(constraints.tailMinSeconds!==undefined&&trailingSilence+tolerance<constraints.tailMinSeconds)issues.push('Falta el silencio final mínimo de '+constraints.tailMinSeconds+' segundos.');
+  return {duration,leadingSilence,trailingSilence,activeStart,activeEnd,speechSpan,valid:issues.length===0,issues};
+}
+async function inspectCue(ctx,cue,voice) {
+  if(voice.duration>3600)throw new Error('El archivo es demasiado largo para un aviso; conserva el original y prepara una grabación breve.');
+  stopAudio();
+  const blob=await ctx.getBlob(voice.hash);
+  if(!blob)throw new Error('Falta el archivo local de esta voz. Impórtalo por separado desde tu original.');
+  const Audio=window.AudioContext||window.webkitAudioContext;
+  if(!Audio)throw new Error('Este navegador no puede verificar las muestras del audio. La preparación queda pendiente.');
+  const decoder=new Audio();let result;
+  try{const buffer=await decoder.decodeAudioData(await blob.arrayBuffer());result=inspectDecodedAudio(buffer,cueConstraints(cue));}
+  finally{await decoder.close();}
+  const shown=sequenceFingerprint(ctx.data,cue);
+  await ctx.save(data=>{
+    rejectSession(data);
+    const current=cueList(data).find(c=>c.id===cue.id);
+    if(!current||sequenceFingerprint(data,current)!==shown)throw new Error('El aviso o el archivo cambió. Verifica la versión actual.');
+    data.sequence??=initialSequence();
+    const assignment=cueAssignment(data,cue.id);
+    data.sequence.assignments[cue.id]={...assignment,inspection:{...result,hash:voice.hash,fingerprint:shown,at:Date.now(),format:blob.type||voice.fileName.split('.').pop()||'audio'},configured:null,tested:null};
+  });
+  await saved(ctx,result.valid?'Archivo preparado: duración y condiciones verificadas. Falta configurarlo y probarlo en el teléfono.':'Archivo revisado; corrige las incidencias antes de configurar el aviso.');
+}
+function nativeCueCard(data,cue) {
+  const a=cueAssignment(data,cue.id),status=sequenceStatus(data,cue),v=status.voice;
+  const options=Object.values(data.voices).map(voice=>'<option value="'+esc(voice.id)+'"'+(voice.id===a.voiceId?' selected':'')+'>'+esc(voice.name)+'</option>').join('');
+  const constraints=cueConstraints(cue),spec=[];
+  if(constraints.maxSeconds!==undefined)spec.push('Máximo '+constraints.maxSeconds+' s, con margen antes del aviso siguiente.');
+  if(constraints.totalSeconds!==undefined)spec.push('Montaje '+constraints.totalSeconds+' s; silencio inicial '+constraints.leadSeconds+' s, voz de hasta '+constraints.speechMaxSeconds+' s y silencio al final.');
+  return '<article class="sequence-entry" data-cue="'+esc(cue.id)+'"><div class="voice-line"><div><h3>'+esc(cue.time)+' · '+esc(cue.title)+'</h3><p class="voice-meta">'+cue.days.map(d=>dayNames[d]).join(', ')+' · '+esc(data.settings.zone)+'</p></div><span class="voice-state'+(status.tested?' is-confirmed':'')+'">'+esc(status.label)+'</span></div>'+
+    '<form data-cue-assign><label class="field"><span>Archivo de este aviso</span><select name="voice"><option value="">Pendiente de archivo</option>'+options+'</select></label><button type="submit" class="btn quiet">Guardar asociación</button></form>'+
+    (a.note?'<p class="voice-meta">'+esc(a.note)+'</p>':'')+
+    (v?'<p class="voice-meta">'+esc(v.fileName)+' · '+durationLabel(v.duration)+' · '+sizeLabel(v.bytes)+'</p><div class="voice-actions"><button type="button" class="btn quiet" data-cue-play>Escuchar · app abierta</button><button type="button" class="btn quiet" data-cue-check>Verificar duración y silencios</button><button type="button" class="btn quiet" data-cue-download>Guardar archivo original</button></div><div class="voice-player" aria-live="polite"></div>':'')+
+    '<p class="voice-meta">'+esc(spec.join(' '))+'</p>'+
+    (status.inspection?'<p class="voice-meta">Verificado: '+durationLabel(status.inspection.duration)+'; silencio inicial '+status.inspection.leadingSilence.toFixed(2)+' s; tramo audible '+status.inspection.speechSpan.toFixed(2)+' s; silencio final '+status.inspection.trailingSilence.toFixed(2)+' s.</p>'+status.inspection.issues.map(issue=>'<p class="voice-issue">'+esc(issue)+'</p>').join(''):'')+
+    '<details class="voice-guide"><summary>Texto para la grabación</summary><blockquote>'+esc(cue.script||'Añade el texto en tu configuración privada.')+'</blockquote></details>'+
+    '<div class="sequence-stages"><p>Preparado: '+(status.prepared?'Sí':'Pendiente')+' · Configurado por mí: '+(status.configured?'Sí':'Pendiente')+' · Prueba bloqueado: '+(status.tested?'Sí':'Pendiente')+'</p><div class="voice-actions"><button type="button" class="btn quiet" data-cue-configured'+(!status.prepared?' disabled':'')+'>Registrar configuración en Atajos</button><button type="button" class="btn quiet" data-cue-tested'+(!status.configured?' disabled':'')+'>Registrar prueba en iPhone bloqueado</button><button type="button" class="btn quiet" data-cue-reset>Dejar configuración/prueba pendientes</button></div></div></article>';
+}
+function sequenceCard(data) {
+  const cues=cueList(data);
+  return '<section class="card sequence-card"><h2>Avisos nativos por hora</h2><p>Son automatizaciones independientes en Atajos. La web no programa alarmas ni garantiza sonido con la pantalla bloqueada. Importar o escuchar un audio aquí no acredita su configuración nativa.</p><p class="voice-meta">El plan usa '+esc(data.settings.zone)+'. Los disparos por hora de Atajos usan la hora local del iPhone; deben coincidir. Revisa la configuración al viajar. Cambiar el plan no reprograma el teléfono.</p>'+
+    (cues.length?cues.map(c=>nativeCueCard(data,c)).join(''):'<p class="voice-empty">No hay avisos por hora en este plan. Puedes trasladar una configuración privada mediante Copias de seguridad.</p>')+
+    '<details class="voice-guide"><summary>Configurar y probar en Atajos</summary><ol><li>Guarda cada archivo en Archivos del iPhone y descárgalo antes de usarlo. Crea un atajo distinto que obtenga ese archivo fijo y use Reproducir sonido. No debe abrir selectores ni pedir datos al sonar.</li><li>En el editor actual de Atajos: Editar → Automatización → Hora del día. Usa los días y la hora de cada aviso. En la información del atajo: Privacidad → Permitir ejecución con el dispositivo bloqueado, cuando esté disponible. Revisa también la ejecución automática de sus acciones.</li><li>Ejecuta una vez con el teléfono desbloqueado para conceder permisos. Después prueba cada aviso con una hora temporal y el iPhone físicamente bloqueado, la salida prevista y el volumen multimedia adecuados. Verifica también el silencio final; luego restablece las horas definitivas.</li></ol><p>Algunas versiones muestran Automatización → + y Ejecutar inmediatamente o Solicitar confirmación. Usa las opciones que muestre el teléfono; la guía de la versión actual tiene prioridad. No se ha probado este teléfono desde el Mac. <a href="https://support.apple.com/en-om/guide/shortcuts/apdfbdbd7123/10.0/ios/27" target="_blank" rel="noopener noreferrer">Guía de Apple ↗</a></p><p>Reloj es solo respaldo opcional. Una alarma simultánea puede interferir y requerir detenerla. Su volumen de alarmas es distinto del multimedia; no lo reduzcas para ajustar estas voces.</p></details></section>';
+}
+function bindSequence(ctx,root) {
+  const displayedCues=cueList(ctx.data);
+  root.querySelectorAll('[data-cue]').forEach(card=>{
+    const cue=displayedCues.find(c=>c.id===card.dataset.cue),shown=sequenceFingerprint(ctx.data,cue),status=sequenceStatus(ctx.data,cue);
+    const latest=data=>{
+      rejectSession(data);const now=cueList(data).find(c=>c.id===cue.id);
+      if(!now||sequenceFingerprint(data,now)!==shown)throw new Error('El aviso cambió. Vuelve a abrir Voces para ver la versión actual.');
+      data.sequence??=initialSequence();return now;
+    };
+    listenAsync(ctx,card.querySelector('[data-cue-assign]'),'submit',async e=>{
+      const id=new FormData(e.target).get('voice');
+      await ctx.save(data=>{latest(data);if(id&&!data.voices[id])throw new Error('La voz seleccionada ya no existe.');data.sequence.assignments[cue.id]={voiceId:id||null,inspection:null,configured:null,tested:null,note:''};});
+      await saved(ctx,'Asociación guardada. La configuración y la prueba nativa siguen pendientes.');
+    });
+    const play=card.querySelector('[data-cue-play]');
+    if(play){listenAsync(ctx,play,'click',()=>listenTo(ctx,status.voice,card.querySelector('.voice-player')));listenAsync(ctx,card.querySelector('[data-cue-check]'),'click',()=>inspectCue(ctx,cue,status.voice));listenAsync(ctx,card.querySelector('[data-cue-download]'),'click',()=>downloadVoice(ctx,status.voice));}
+    for(const [selector,stage] of [['[data-cue-configured]','configured'],['[data-cue-tested]','tested']])listenAsync(ctx,card.querySelector(selector),'click',async()=>{
+      const question=stage==='configured'?'¿Ya guardaste este archivo fijo y configuraste este aviso por hora en Atajos, sin preguntas al ejecutarse?':'¿Probaste realmente este aviso con el iPhone físicamente bloqueado y revisaste el final y los silencios?';
+      if(!confirm(question))return;
+      await ctx.save(data=>{const current=latest(data),now=sequenceStatus(data,current);if(!now.prepared||(stage==='tested'&&!now.configured))throw new Error('Falta preparar el archivo o configurar el aviso.');const a=cueAssignment(data,cue.id);data.sequence.assignments[cue.id]={...a,[stage]:{fingerprint:shown,at:Date.now()},...(stage==='configured'?{tested:null}:{})};});
+      await saved(ctx,stage==='configured'?'Configuración registrada por ti. Falta la prueba física.':'Prueba física registrada por ti para este aviso.');
+    });
+    listenAsync(ctx,card.querySelector('[data-cue-reset]'),'click',async()=>{await ctx.save(data=>{latest(data);const a=cueAssignment(data,cue.id);data.sequence.assignments[cue.id]={...a,configured:null,tested:null};});await saved(ctx,'Configuración y prueba marcadas pendientes. El archivo se conserva.');});
+  });
 }

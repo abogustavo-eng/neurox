@@ -1,3 +1,4 @@
+import {validNativeCues} from './voices.js';
 import {guide,seed} from './plantilla.js';
 import { esc, dayShift, weekDay } from './shared.js';
 import { defaultPoetry, validPoetrySettings, renderPoetrySettings } from './poetry.js';
@@ -100,6 +101,8 @@ function validGuide(g) {
 export function validateSettings(s) {
   if (!object(s) || !validText(s.name, 80) || !validZone(s.zone) || !validDate(s.startDate)) return false;
   if (Object.hasOwn(s,'guide') && !validGuide(s.guide)) return false;
+  if(Object.hasOwn(s,'dailyPlan')&&!validateDailyPlan(s.dailyPlan))return false;
+  if(!validNativeCues(s.nativeCues))return false;
   if (!integer(s.minFocusMinutes, 0, 240) || !integer(s.warmupMinutes, 1, 120) || !validPoetrySettings(s.poetry)) return false;
   if (!Array.isArray(s.stageStarts) || s.stageStarts.length !== 3) return false;
   const dates = [s.startDate, ...s.stageStarts];
@@ -235,7 +238,7 @@ function sleepRows(s, today) {
       (result.minutes === null ? 'Por revisar' : duration(result.minutes)) + '</b><small>' +
       (asleep === null ? 'Sueño sin estimar' : 'Sueño estimado · ' + duration(asleep)) + '</small></div></div>' +
       (warn ? '<p class="plan-warning">Menos de 7 h ' + (asleep !== null ? 'de sueño estimado.' : 'disponibles en cama.') +
-        ' Considera acostarte antes o aplazar el despertar.</p>' : '') +
+        ' Para reservar siete horas, la hora objetivo de estar dormido sería '+esc(beforeWake(s.wakeTimes[wakeDay],420))+'. Acuéstate antes si necesitas tiempo para conciliar el sueño o más descanso. No se ha cambiado tu hora guardada.</p>' : '') +
       (foot ? '<p class="plan-warning">' + foot + '</p>' : '') + '</fieldset>';
   }).join('');
 }
@@ -376,7 +379,7 @@ function applyForm(type, form, id, initial, live) {
 export function renderPlan(ctx) {
   const { root } = ctx;
   const initial = structuredClone(ctx.data.settings);
-  const views = { agenda, rest: s => rest(s, ctx.day), goals, settings: preferences };
+  const views = { agenda:s=>s.dailyPlan?.activities?.length?dailyAgenda(s):agenda(s), rest: s => rest(s, ctx.day), goals, settings: preferences };
   root.innerHTML = '<div class="plan-view"><header class="page-head"><div><h1>Mi plan</h1><p class="muted">Horarios, descanso y objetivos a tu ritmo.</p></div></header>' +
     '<div class="plan-nav" aria-label="Secciones del plan">' + Object.entries(topics).map(([key,label]) =>
       '<button type="button" data-ptopic="' + key + '" aria-pressed="' + (key === activeTopic) + '">' + label + '</button>').join('') +
@@ -399,7 +402,7 @@ export function renderPlan(ctx) {
     if (error) error.remove();
     try {
       const form = new FormData(element);
-      await ctx.save(data => applyForm(element.dataset.pform, form, element.dataset.id, initial, data.settings));
+      await ctx.save(data => {if(element.dataset.pform.startsWith('daily-'))changeDailyForm(element.dataset.pform,form,element.dataset.id,Number(element.dataset.day),initial,data.settings);else applyForm(element.dataset.pform, form, element.dataset.id, initial, data.settings);});
       await ctx.refresh();
       ctx.flash('Cambios guardados.');
     } catch (e) {
@@ -421,4 +424,55 @@ export function renderPlan(ctx) {
       rows[i].append(...newRow.querySelectorAll('.plan-warning'));
     });
   };
+}
+
+function beforeWake(time,minutes){const [h,m]=time.split(':').map(Number),total=((h*60+m-minutes)%1440+1440)%1440;return String(Math.floor(total/60)).padStart(2,'0')+':'+String(total%60).padStart(2,'0');}
+function optionalClock(value){return value==null||value===''||typeof value==='string'&&clockPattern.test(value);}
+function validDailyClock(row){return object(row)&&optionalClock(row.start)&&optionalClock(row.end)&&(row.cue==null||typeof row.cue==='string'&&row.cue.length<=240)&&(!(row.start&&row.end)||row.end>row.start);}
+export function validateDailyPlan(config){
+  if(config==null)return true;
+  if(!object(config)||!(validText(config.version,100)||integer(config.version,1,1000000))||!object(config.challenge)||!validDate(config.challenge.startDate)||!validDate(config.challenge.endDate)||config.challenge.endDate<config.challenge.startDate||!Array.isArray(config.activities)||!config.activities.length||config.activities.length>100)return false;
+  const validDays=days=>Array.isArray(days)&&days.length<=7&&new Set(days).size===days.length&&days.every(x=>integer(x,0,6));
+  if(!config.activities.every(row=>object(row)&&typeof row.id==='string'&&/^[\w-]{1,100}$/.test(row.id)&&validText(row.name,100)&&Object.hasOwn(kinds,row.kind)&&['morning','afternoon','night'].includes(row.period)&&validDays(row.days)&&validDailyClock(row)&&validText(row.minimum,240)&&validText(row.target||row.minimum,500)&&['full','minimum'].includes(row.plannedMode||'full')&&typeof row.physical==='boolean'&&(row.sharedBlock==null||typeof row.sharedBlock==='string'&&row.sharedBlock.length<=100)&&(row.dayTimes==null||object(row.dayTimes)&&Object.entries(row.dayTimes).every(([d,t])=>/^[0-6]$/.test(d)&&validDailyClock(t)))&&(row.sets==null||integer(row.sets,1,100))&&(row.repetitions==null||integer(row.repetitions,1,1000))))return false;
+  if(new Set(config.activities.map(r=>r.id)).size!==config.activities.length)return false;
+  return config.preparations==null||Array.isArray(config.preparations)&&config.preparations.length<=30&&config.preparations.every(row=>object(row)&&validText(row.id,100)&&validText(row.name,100)&&validDays(row.days)&&validDailyClock(row));
+}
+function dailyResolved(row,day){return {...row,...row.dayTimes?.[String(day)]};}
+function dailyClockText(row){return row.cue||(row.start?row.start+(row.end?'–'+row.end:''):'Horario por configurar');}
+function dailyOverlapRows(config,day){
+  const rows=[...config.activities.filter(r=>r.days.includes(day)).map(r=>dailyResolved(r,day)),...(config.preparations||[]).filter(r=>r.days.includes(day))].filter(r=>r.start&&r.end);
+  const issues=[];
+  for(let a=0;a<rows.length;a++)for(let b=a+1;b<rows.length;b++){
+    const first=rows[a],second=rows[b];
+    if(first.sharedBlock&&first.sharedBlock===second.sharedBlock&&first.start===second.start&&first.end===second.end)continue;
+    if(first.start<second.end&&first.end>second.start)issues.push(first.name+' / '+second.name+' · '+first.start+'–'+first.end+' / '+second.start+'–'+second.end);
+  }
+  return issues;
+}
+function dailyEditRow(row,day,index,preparation=false){
+  const current=dailyResolved(row,day);
+  return '<details class="daily-plan-row"><summary><span class="plan-clock">'+esc(dailyClockText(current))+'</span><strong>'+esc(row.name)+'</strong><small>'+(preparation?'Preparación libre · sin casilla':'ID: '+esc(row.id))+'</small></summary><form data-pform="'+(preparation?'daily-preparation':'daily-slot')+'" data-id="'+esc(row.id)+'" data-day="'+day+'" class="plan-fields">'+field('Actividad','name',row.name,'maxlength="100" required')+'<p class="field-hint">Ajuste de hora para '+esc(week[day])+'. Se admite una señal sin reloj; no hace falta inventar una hora.</p><div class="grid2">'+field('Desde · opcional','start',current.start||'','','time')+field('Hasta · opcional','end',current.end||'','','time')+'</div>'+field('Señal o franja sin hora exacta','cue',current.cue||'','maxlength="240" placeholder="Por ejemplo: después de una comida"')+dayPicker(row.days)+(preparation?'':field('Meta pequeña prevista','target',row.target||row.minimum,'maxlength="500" required')+field('Versión mínima','minimum',row.minimum,'maxlength="240" required')+'<label class="field">Objetivo previsto al comenzar<select name="plannedMode"><option value="full"'+selected((row.plannedMode||'full')==='full')+'>La meta indicada</option><option value="minimum"'+selected(row.plannedMode==='minimum')+'>El mínimo indicado</option></select></label>'+(row.sets!=null?'<div class="grid2">'+field('Series previstas','sets',row.sets,'min="1" max="100" step="1" required','number')+field('Repeticiones por serie · opcional','repetitions',row.repetitions??'','min="1" max="1000" step="1"','number')+'</div>':'')+(row.sharedBlock?'<p class="field-hint">Bloque compartido «'+esc(row.sharedBlock)+'»: sus comprobaciones usan los mismos minutos. Editar este reloj ajusta también la otra comprobación del bloque.</p>':''))+'<p class="field-hint">Los días ya iniciados conservan su instantánea. Este ajuste no reescribe respuestas ni metas anteriores.</p>'+saveButton('Guardar esta actividad')+'</form></details>';
+}
+function dailyAgenda(s){
+  const cfg=s.dailyPlan,day=activeDay??weekDay(s.startDate),issues=dailyOverlapRows(cfg,day);
+  return '<section class="card plan-section"><h2>Mi lista diaria</h2><p>Actividades con identidad propia, agrupadas por franja. Puedes cambiar su meta pequeña y planificar el mínimo antes de comenzar.</p><div class="plan-week">'+weekOrder.map(i=>'<button type="button" data-pday="'+i+'" aria-pressed="'+(day===i)+'">'+cap(week[i].slice(0,3))+'</button>').join('')+'</div>'+(issues.length?'<div class="plan-warning" role="status"><strong>Horarios para revisar</strong><ul>'+issues.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><p>No se ha inventado otra hora: corrige las franjas que se solapan.</p></div>':'')+cfg.activities.map((row,i)=>dailyEditRow(row,day,i)).join('')+'</section><section class="card plan-section"><h2>Preparación libre</h2><p>Estos márgenes no añaden obligaciones ni casillas al día.</p>'+(cfg.preparations||[]).map((row,i)=>dailyEditRow(row,day,i,true)).join('')+'</section><section class="card plan-section"><h2>Mi reto de constancia</h2><p>Su intervalo no cambia las etapas anuales. Solo los cierres completos avanzan la barra estricta.</p><form data-pform="daily-challenge"><div class="grid2">'+field('Primer día','startDate',cfg.challenge.startDate,'required','date')+field('Último día incluido','endDate',cfg.challenge.endDate,'required','date')+'</div>'+saveButton('Guardar intervalo del reto')+'</form></section><details class="card"><summary>Agenda anterior conservada</summary><p class="field-hint">Sus IDs y registros históricos siguen disponibles. Editarla no modifica la lista diaria de arriba.</p>'+agenda(s)+'</details>';
+}
+function changeDailyForm(type,form,id,day,initial,live){
+  if(JSON.stringify(live.dailyPlan)!==JSON.stringify(initial.dailyPlan))throw new Error('La lista cambió en otra ventana. Vuelve a abrir Mi plan antes de guardar.');
+  const config=structuredClone(live.dailyPlan),str=name=>String(form.get(name)||'').trim();
+  if(type==='daily-challenge')config.challenge={startDate:str('startDate'),endDate:str('endDate')};
+  else{
+    const rows=type==='daily-preparation'?config.preparations:config.activities,row=rows?.find(r=>r.id===id);
+    if(!row)throw new Error('No se encontró esa actividad.');
+    const clock={start:str('start'),end:str('end'),cue:str('cue')};
+    if(clock.cue){clock.start='';clock.end='';}
+    row.name=str('name');row.days=form.getAll('days').map(Number);
+    if(type==='daily-preparation')Object.assign(row,clock);
+    else{
+      row.dayTimes={...(row.dayTimes||{}),[String(day)]:clock};row.target=str('target');row.minimum=str('minimum');row.plannedMode=str('plannedMode');
+      if(row.sets!=null){row.sets=Number(str('sets'));row.repetitions=str('repetitions')===''?null:Number(str('repetitions'));}
+      if(row.sharedBlock)for(const other of config.activities)if(other.id!==row.id&&other.sharedBlock===row.sharedBlock)other.dayTimes={...(other.dayTimes||{}),[String(day)]:{...clock}};
+    }
+  }
+  config.version='agenda-'+Date.now();if(!validateDailyPlan(config))throw new Error('Revisa fechas, horas, días, metas y cantidades. Las horas finales deben ser posteriores al inicio.');live.dailyPlan=config;
 }
