@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#102b47">
+  <meta name="description" content="Tu cuaderno personal de práctica, lectura, inglés y movimiento.">
+  <title>Hoy · NEUROX</title>
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css?version=0.2.1">
+  <link rel="stylesheet" href="./practice.css?version=0.2.1">
+  <link rel="stylesheet" href="./plan.css?version=0.2.1">
+  <link rel="stylesheet" href="./voices.css?version=0.2.1">
+</head>
+<body>
+  <a class="skip" href="#content">Saltar al contenido</a>
+  <div id="layout">
+    <aside id="sidebar">
+      <a class="brand" href="#today" aria-label="NEUROX, Hoy"><img src="./icon-192.png" width="40" height="40" alt=""><span>NEUROX</span></a>
+      <div id="nav-body"><nav aria-label="Navegación principal" id="nav"></nav>
+        <footer class="side-foot"><div class="device-dot"></div><div><b>En este dispositivo</b><small id="offline-status">Almacenamiento local</small></div></footer>
+      </div>
+      <button id="menu" class="btn quiet" aria-controls="nav-body" aria-expanded="false">Menú</button>
+    </aside>
+    <div class="workspace">
+      <header class="topbar"><div class="crumb">Mi espacio <span aria-hidden="true">/</span> <b id="crumb">Hoy</b> <small id="build-version"></small></div><div class="profile"><span id="zone"></span><span class="avatar" id="avatar"></span></div></header>
+      <main id="content" tabindex="-1" aria-busy="true"><p>Abriendo tu cuaderno…</p></main>
+    </div>
+  </div>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <noscript>Activa JavaScript para abrir NEUROX.</noscript>
+  <script type="module" src="./arranque.js?version=0.2.1"></script>
+</body>
+</html>

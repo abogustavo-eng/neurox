@@ -1,0 +1,72 @@
+.plan-view { min-width: 0 }
+.plan-view .page-head h1 { margin-bottom: .25rem }
+.plan-view .page-head p { margin: 0 }
+.plan-nav, .plan-week { display: flex; gap: .3rem; align-items: center }
+.plan-nav { flex-wrap: wrap; margin: 1.2rem 0 }
+.plan-nav button, .plan-week button {
+  font: inherit; font-weight: 600; border: 1px solid transparent; border-radius: .6rem;
+  background: transparent; color: #435873; padding: .6rem .9rem; cursor: pointer; min-height: 44px;
+}
+.plan-nav button[aria-pressed="true"] { background: #152e4b; color: white }
+.plan-nav button:hover, .plan-week button:hover { border-color: #9bb7ca }
+.plan-week { margin: 1.05rem 0 .2rem; padding: .22rem; background: #f1f6f9; border-radius: .75rem; width: fit-content; max-width: 100% }
+.plan-week button { text-align: center; flex: 1; padding: .45rem .8rem; min-width: 0 }
+.plan-week button[aria-pressed="true"] { color: #075b71; background: #fff; box-shadow: 0 1px 4px #203f5722 }
+.plan-content { display: grid; gap: 1rem; align-content: start }
+.plan-section { min-width: 0; padding: clamp(1rem, 3vw, 1.85rem) }
+.plan-section h2 { font-size: 1.28rem; letter-spacing: -.02em; margin: 0 0 .35rem }
+.plan-section p { line-height: 1.55; margin: .5rem 0 .85rem }
+.plan-section p:last-child { margin-bottom: 0 }
+.plan-section form { min-width: 0 }
+.plan-section input:not([type=checkbox]), .plan-section select, .plan-section textarea { max-width: 100%; min-width: 0; width: 100%; box-sizing: border-box }
+.plan-section input[type=checkbox] { width: 1.05rem; height: 1.05rem; accent-color: #126378; flex: none }
+.plan-section .field { margin: 0; display: grid; gap: .32rem; min-width: 0 }
+.plan-section .field span, .plan-section legend { font-size: .89rem; font-weight: 600 }
+.plan-section .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem }
+.plan-slots > details { border-bottom: 1px solid #dce5eb }
+.plan-slots summary { min-height: 4rem; display: flex; gap: 1rem; align-items: center; cursor: pointer; list-style: none }
+.plan-slots summary::-webkit-details-marker { display: none }
+.plan-clock { color: #315069; font-variant-numeric: tabular-nums; font-size: .88rem; white-space: nowrap }
+.plan-slots b, .plan-slots small, .plan-rest-result b, .plan-rest-result small { display: block }
+.plan-slots small, .plan-rest-result small, .plan-stages small { font-size: .8rem; color: #52677c; margin-top: .18rem }
+.plan-slots b { font-size: .99rem; overflow-wrap: anywhere }
+.plan-chevron { margin-left: auto; font-size: 1.25rem; padding-right: .25rem; color: #53697a }
+.plan-slots details[open] .plan-chevron { transform: rotate(180deg) }
+.plan-fields { display: grid; gap: .95rem }
+.plan-slots .plan-fields { padding: .5rem 0 1.2rem }
+.plan-day-pick { display: flex; flex-wrap: wrap; gap: .4rem; border: 0; padding: 0; margin: 0 }
+.plan-day-pick legend { margin-bottom: .35rem }
+.plan-day-pick label, .plan-toggle { display: inline-flex; align-items: center; gap: .4rem; min-height: 42px; cursor: pointer }
+.plan-day-pick label { border: 1px solid #c9d7df; padding: .1rem .48rem; border-radius: .5rem }
+.plan-add, .plan-tips { margin-top: 1rem }
+.plan-add > summary, .plan-tips > summary { padding: .55rem 0; color: #075e76; cursor: pointer; font-weight: 650 }
+.plan-add[open] > summary, .plan-tips[open] > summary { margin-bottom: .85rem }
+.plan-section .plan-form-foot { margin: .95rem 0 0 }
+.plan-sleep-row { margin: .9rem 0; border: 0; border-top: 1px solid #d9e4eb; padding: .65rem 0 }
+.plan-sleep-row legend { padding: 0 .65rem 0 0; color: #183951 }
+.plan-sleep-cells { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: .9rem; align-items: end }
+.plan-rest-result { min-width: 0; align-self: center; padding-left: .75rem; border-left: 2px solid #8fcbd6 }
+.plan-rest-result b { font-size: 1.08rem; font-variant-numeric: tabular-nums }
+.plan-section .plan-warning { display: inline-block; margin: .55rem 0 0; border-radius: .4rem; padding: .28rem .52rem; font-size: .84rem; color: #744a20; background: #fff5e7 }
+.plan-section .plan-form-error { color: #942e2a; font-weight: 600 }
+.plan-goals { list-style: none; padding: 0; margin: 0 }
+.plan-goals li { display: grid; grid-template-columns: 9rem 1fr; gap: 1rem; padding: .85rem 0; line-height: 1.5; border-bottom: 1px solid #e1e8ed }
+.plan-goals li:last-child { border-bottom: 0 }
+.plan-stages { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0,1fr)); margin: 1rem 0 }
+.plan-yoga-row, .plan-tip-row { display: grid; grid-template-columns: 1fr 2fr; gap: .9rem; align-items: center; border-top: 1px solid #d9e4eb; padding: .85rem 0 }
+.plan-section textarea { resize: vertical }
+@media (max-width: 600px) {
+  .plan-nav { gap: .2rem }
+  .plan-nav button { padding: .55rem .6rem; font-size: .87rem }
+  .plan-week { width: 100%; box-sizing: border-box }
+  .plan-week button { padding: .4rem .1rem; font-size: .87rem }
+  .plan-slots summary { gap: .7rem }
+  .plan-sleep-cells { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem }
+  .plan-rest-result { grid-column: span 2; margin-top: .35rem }
+  .plan-goals li, .plan-yoga-row, .plan-tip-row { grid-template-columns: 1fr; gap: .25rem }
+  .plan-section .field input, .plan-section .field select, .plan-section .field textarea { font-size: 1rem }
+}
+@media (max-width: 380px) {
+  .plan-section .grid2, .plan-stages { grid-template-columns: 1fr }
+  .plan-nav { display: grid; grid-template-columns: 1fr 1fr }
+}

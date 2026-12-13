@@ -1,0 +1,602 @@
+import {guideFor} from './plan.js';
+import {language} from './plantilla.js';
+import { esc, icon, weekDay, dayShift } from './shared.js';
+import {availablePoetry, beginPoetry, renderChallenge, validPoetryRecord, validPoetryDays} from './poetry.js';
+import {confirmFields,readConfirmation,openRecord,warmupResource,validMovement} from './record-edit.js';
+
+const labels = { full: 'Meta completa', minimum: 'Versión mínima', returned: 'Retomado', rest: 'Descanso planificado', missed: 'No realizado' };
+const meta = {
+  general: { icon: 'sun', title: 'Práctica personal' },
+  reading: { icon: 'book', title: 'Lectura' },
+  english: { icon: 'headphones', title: 'Inglés' },
+  movement: { icon: 'activity', title: 'Movimiento' }
+};
+const reasons = ['Distracción', 'Cansancio o sueño', 'Dolor o enfermedad', 'Carga excesiva', 'Imprevisto'];
+let chosen = null;
+let progressWindow = 7;
+let timerInterval;
+const keyFor = (day, id) => day + '|' + id;
+const practiced = r => ['full', 'minimum', 'returned'].includes(r.status);
+const agenda = (data, day) => data.settings.plan.filter(a => a.days.includes(weekDay(day))).sort((a, b) => a.start.localeCompare(b.start));
+const numeric = n => Number(n || 0);
+const dayLabel = d => d.split('-').reverse().join('/');
+const fmt = n => new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(n);
+const roundMinutes = ms => Math.round(ms / 6000) / 10;
+
+function observed(element, event, action, ctx) {
+  element?.addEventListener(event, async e => {
+    try {
+      await action(e);
+    } catch (error) {
+      const message = error.message || 'No se pudo guardar el cambio. Vuelve a intentarlo.';
+      const dialog = element.closest('dialog[open]');
+      if (dialog) {
+        let alert = dialog.querySelector('[data-local-error]');
+        if (!alert) {
+          alert = document.createElement('p');
+          alert.setAttribute('role', 'alert');
+          alert.dataset.localError = '';
+          dialog.append(alert);
+        }
+        alert.textContent = message;
+        alert.scrollIntoView({ block: 'nearest' });
+      } else ctx.flash(message);
+    }
+  });
+}
+function openDialog(ctx, title, content) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'practice-dialog';
+  dialog.setAttribute('aria-labelledby', 'practice-dialog-title');
+  dialog.innerHTML = '<div class="pd-head"><h2 id="practice-dialog-title">' + esc(title) + '</h2><button type="button" class="pd-close" aria-label="Cerrar">×</button></div>' + content;
+  ctx.root.append(dialog);
+  dialog.querySelector('.pd-close').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.showModal();
+  return dialog;
+}
+function bindSubmit(ctx, parent, callback) {
+  const form = parent.querySelector('form');
+  observed(form, 'submit', async e => {
+    e.preventDefault();
+    if (!form.reportValidity() || form.dataset.busy) return;
+    form.dataset.busy = '1';
+    try {
+      await callback(new FormData(form), form);
+    } finally {
+      delete form.dataset.busy;
+    }
+  }, ctx);
+}
+function getText(form, name) {
+  return String(form.get(name) ?? '').trim();
+}
+function option(value, text, selected = false) {
+  return '<option value="' + esc(value) + '"' + (selected ? ' selected' : '') + '>' + esc(text) + '</option>';
+}
+function field(label, name, attrs = '') {
+  return '<label class="field"><span>' + esc(label) + '</span><input name="' + name + '" ' + attrs + '></label>';
+}
+function textarea(label, name, value = '', required = false) {
+  return '<label class="field"><span>' + esc(label) + '</span><textarea name="' + name + '" rows="2" maxlength="600" ' + (required ? 'required' : '') + '>' + esc(value) + '</textarea></label>';
+}
+function baseRecord(day, activity) {
+  return {
+    day, habitId: activity.id, name: activity.name, kind: activity.kind, status: 'missed',
+    minutes: 0, pages: 0, book: '', pageStart: null, pageEnd: null, idea1: '', idea2: '',
+    listenMinutes: 0, speakMinutes: 0, practice: '', discomfort: '', note: '', reason: '',
+    returns: 0, later: '', updatedAt: Date.now()
+  };
+}
+function ensureFree(data) {
+  if (data.session) throw new Error('Ya hay una sesión abierta. Vuelve a Hoy para continuar.');
+}
+function checkSession(data, id) {
+  if (!data.session || data.session.id !== id) throw new Error('La sesión cambió en otra ventana. Vuelve a Hoy.');
+  return data.session;
+}
+function noExisting(data, key) {
+  if (data.records[key]) throw new Error('Esta práctica ya tiene una decisión guardada. Vuelve a Hoy.');
+}
+function elapsed(session, now = Date.now()) {
+  const running = session.startedAt == null ? 0 : Math.max(0, now - session.startedAt);
+  const total = session.elapsedMs + running;
+  return session.targetMinutes === 0 ? total : Math.min(session.targetMinutes * 60000, total);
+}
+async function start(ctx, activity, mode) {
+  const day = ctx.day;
+  await ctx.save(data => {
+    ensureFree(data);
+    noExisting(data, keyFor(day, activity.id));
+    data.session = {
+      id: crypto.randomUUID(), day, habitId: activity.id, name: activity.name, kind: activity.kind,
+      minimum: activity.minimum, mode, targetMinutes: mode === 'minimum' ? (data.settings.minFocusMinutes ?? 2) : data.settings.focusMinutes, elapsedMs: 0,
+      startedAt: Date.now(), returns: 0, later: '', finishing: false
+    };
+  });
+  await ctx.refresh();
+}
+function confirmation(ctx, activity, session = null) {
+  const mode = session?.mode ?? 'full';
+  const minutes = session ? roundMinutes(elapsed(session)) : null;
+  const content = '<p class="pd-sub">' + esc(activity.name) + ' · ' + esc(dayLabel(session?.day ?? ctx.day)) + '</p><form>' +
+    '<label class="field"><span>Qué alcancé</span><select name="status">' + option('full', 'Mi meta completa', mode === 'full') + option('minimum', 'Mi versión mínima', mode === 'minimum') + '</select></label>' +
+    confirmFields(activity, minutes, ctx.data.settings) + '<button class="btn primary" type="submit">' + icon('check', 16) + ' Confirmar práctica</button></form>';
+  const panel = session ? ctx.root.querySelector('[data-confirmation]') : openDialog(ctx, 'Registrar lo que hice', content);
+  if (session) panel.innerHTML = '<h2>¿Qué practicaste?</h2>' + content;
+  bindSubmit(ctx, panel, async f => {
+    const values = readConfirmation(activity, f);
+    const day = session?.day ?? ctx.day;
+    await ctx.save(data => {
+      const latest=session ? checkSession(data, session.id) : null;
+      if (!session) ensureFree(data);
+      if (latest && !latest.finishing && (latest.startedAt!==session.startedAt || latest.elapsedMs!==session.elapsedMs)) {
+        throw new Error('El temporizador cambió mientras completabas el registro. Conserva tu texto y revisa el bloque actualizado.');
+      }
+      const key = keyFor(day, activity.id);
+      noExisting(data, key);
+      data.records[key] = { ...baseRecord(day, activity), ...values, status: f.get('status'), later: latest?.later ?? '', returns: latest?.returns ?? 0 };
+      if (session) data.session = null;
+    });
+    if (!session) panel.close();
+    chosen = null;
+    await ctx.refresh();
+    ctx.flash('Práctica registrada. Tu propuesta está disponible en Recompensas.');
+  });
+}
+
+const practicedReturns = new Set(['Leí un párrafo', 'Repetí tres frases', 'Hice una práctica breve']);
+function resumeChoices(kind) {
+  return ({
+    reading: ['Preparé el libro', 'Leí un párrafo'], english: ['Repetí tres frases'],
+    movement: ['Preparé el espacio para mi próxima práctica', 'Hice una práctica breve'],
+    general: ['Preparé mi próxima práctica', 'Hice una práctica breve']
+  }[kind] || []).concat(['Fijé el siguiente momento']);
+}
+function openRecovery(ctx, record) {
+  if (record.poetry?.state==='open') {
+    renderChallenge(ctx,record,openDialog(ctx,ctx.data.settings.poetry.label,''));
+    return;
+  }
+  const poemButton=!record.poetry && availablePoetry(ctx.data,ctx.day) ? '<button class="btn" type="button" data-poem>Leer poesía en inglés</button>' : '';
+  const dialog = openDialog(ctx, 'Volver a ' + record.name, '<form class="form-stack"><label class="field"><span>Lo que realmente hice</span><select name="action">' +
+    resumeChoices(record.kind).map(t => option(t, t)).join('') + '</select></label>' + field('Minutos realizados', 'minutes', 'type="number" min="0" max="1440" step="any" value="0" required') +
+    textarea('Detalle o siguiente momento', 'note') + '<div class="row"><button class="btn primary" type="submit">' + icon('rotate-ccw', 16) + ' Retomé</button>'+poemButton+'<button class="btn quiet" type="button" data-rest>Descanso necesario</button></div></form>');
+  observed(dialog.querySelector('[data-poem]'),'click',async()=>{
+    const key=keyFor(record.day,record.habitId);
+    await ctx.save(data=>{
+      if(JSON.stringify(data.records[key])!==JSON.stringify(record)) throw new Error('El registro cambió. Vuelve a abrirlo para continuar.');
+      beginPoetry(data,data.records[key]);
+    });
+    dialog.close();await ctx.refresh();openRecovery(ctx,ctx.data.records[key]);
+  },ctx);
+  const action=dialog.querySelector('[name=action]'), mins=dialog.querySelector('[name=minutes]');
+  const updateMinutes=()=>{
+    mins.disabled=!practicedReturns.has(action.value);
+    if(mins.disabled) mins.value='0';
+  };
+  action.addEventListener('change',updateMinutes);updateMinutes();
+  const write = async (status, values = {}) => {
+    await ctx.save(data => {
+      ensureFree(data);
+      const current = data.records[keyFor(record.day, record.habitId)];
+      if (current?.status !== 'missed' || JSON.stringify(current)!==JSON.stringify(record)) throw new Error('Esta práctica ya fue actualizada. Vuelve a abrirla para continuar.');
+      Object.assign(current, values, { status, updatedAt: Date.now() });
+    });
+    dialog.close();
+    await ctx.refresh();
+    ctx.flash(status === 'rest' ? 'Descanso registrado.' : 'Guardaste lo que hiciste al retomar.');
+  };
+  observed(dialog.querySelector('[data-rest]'), 'click', () => write('rest'), ctx);
+  bindSubmit(ctx, dialog, f => {
+    const action = getText(f, 'action');
+    return write('returned', { note: [action, getText(f, 'note')].filter(Boolean).join(' · '),
+      practicedOnReturn: practicedReturns.has(action), minutes: practicedReturns.has(action) ? numeric(f.get('minutes')) : 0 });
+  });
+}
+async function recordRest(ctx, day, activity, reason = '') {
+  await ctx.save(data => {
+    ensureFree(data);
+    const key = keyFor(day, activity.id);
+    noExisting(data, key);
+    data.records[key] = { ...baseRecord(day, activity), status: 'rest', reason };
+  });
+  chosen = null;
+  await ctx.refresh();
+  ctx.flash('Descanso guardado para ' + activity.name + '.');
+}
+function miss(ctx, activity) {
+  const poemButton=availablePoetry(ctx.data,ctx.day)?'<button class="btn" type="button" data-poem>Leer poesía en inglés</button>':'';
+  const dialog = openDialog(ctx, 'Hoy no pude', '<p class="pd-sub">' + esc(activity.name) + '</p><form class="form-stack"><label class="field"><span>Motivo opcional</span><select name="reason">' + option('', 'Prefiero no indicarlo') + reasons.map(r => option(r, r)).join('') + '</select></label><div class="row"><button class="btn primary" type="submit">Guardar</button>'+poemButton+'<button class="btn quiet" type="button" data-rest>Descanso necesario</button></div></form>');
+  observed(dialog.querySelector('[data-rest]'), 'click', async () => { await recordRest(ctx, ctx.day, activity, dialog.querySelector('select').value); if (dialog.open) dialog.close(); }, ctx);
+  const saveMiss=async (f,poetry)=>{
+    const key = keyFor(ctx.day, activity.id);
+    await ctx.save(data => {
+      ensureFree(data);
+      noExisting(data, key);
+      data.records[key] = { ...baseRecord(ctx.day, activity), reason: getText(f, 'reason') };
+      if(poetry) beginPoetry(data,data.records[key]);
+    });
+    dialog.close();
+    chosen = null;
+    await ctx.refresh();
+    openRecovery(ctx, ctx.data.records[key]);
+  };
+  bindSubmit(ctx,dialog,f=>saveMiss(f,false));
+  observed(dialog.querySelector('[data-poem]'),'click',()=>saveMiss(new FormData(dialog.querySelector('form')),true),ctx);
+}
+function activityIcon(activity, size = 20) {
+  return icon(meta[activity.kind]?.icon ?? 'sun', size);
+}
+function hero(activity, focus) {
+  return '<article class="next-practice"><div class="neuro-orbit" aria-hidden="true"><div class="orbit-grid"></div><div class="orbit or-1"></div><div class="orbit or-2"></div><div class="orbit or-3"></div><div class="orbit or-4"></div><div class="orbit-core">' + activityIcon(activity, 32) + '</div></div>' +
+    '<div class="next-text"><div class="next-kicker"><i></i> SIGUIENTE PRÁCTICA</div><h2>' + esc(activity.name) + '</h2><div class="hero-meta"><span>' + icon('clock', 15) + ' ' + esc(activity.start) + ' – ' + esc(activity.end) + '</span><b></b><span>Foco de ' + esc(focus) + ' min</span></div>' +
+    '<div class="hero-actions"><button class="btn nx-start" data-act="start">' + icon('play', 16) + ' Empezar</button><button class="btn nx-min" data-act="minimum">Versión mínima</button></div></div>' +
+    '<div class="hero-footer"><button data-act="done">' + icon('check', 16) + ' Hecho</button><button data-act="miss">Hoy no pude</button><button data-act="rest">' + icon('moon', 15) + ' Descanso necesario</button></div></article>';
+}
+function showRecord(ctx, record) {
+  openRecord(ctx, record, labels, openDialog, validRecord);
+}
+function agendaHtml(items, records, selected, day) {
+  if (!items.length) return '<p class="muted">Puedes añadir franjas en Plan.</p>';
+  return items.map(item => {
+    const r = records[keyFor(day, item.id)];
+    const active = selected?.id === item.id;
+    const tail = r ? (r.status === 'missed' ? 'Retomar' : labels[r.status]) : (active ? 'Siguiente' : (item.track ? 'Elegir' : ''));
+    const tag = item.track || r ? 'button' : 'div';
+    return '<' + tag + (tag === 'button' ? ' type="button" data-item="' + esc(item.id) + '" aria-label="' + esc(item.name + ', ' + (tail || 'elegir')) + '"' : '') + ' class="agenda-line' + (active ? ' is-next' : '') + '">' +
+      '<time>' + esc(item.start) + '</time><span class="agenda-icon ai-' + esc(item.kind) + '">' + activityIcon(item, 17) + '</span><strong>' + esc(item.name) + '</strong>' +
+      '<span class="agenda-tail' + (active ? ' is-selected' : '') + '">' + esc(tail) + '</span></' + tag + '>';
+  }).join('');
+}
+export function renderToday(ctx) {
+  clearInterval(timerInterval);
+  if (ctx.data.session) return renderSession(ctx, ctx.data.session);
+  const { settings, records } = ctx.data;
+  const poemInProgress=Object.values(records).find(r=>r.poetry?.state==='open');
+  const items = agenda(ctx.data, ctx.day);
+  const tracked = items.filter(i => i.track);
+  const pending = tracked.filter(i => !records[keyFor(ctx.day, i.id)]);
+  const next = pending.find(a => a.id === chosen) || pending[0];
+  const done = tracked.filter(i => records[keyFor(ctx.day, i.id)]?.status === 'full').length;
+  const calendarNumber = Math.floor(Date.parse(ctx.day + 'T12:00:00Z') / 86400000);
+  const tips = settings.tips;
+  const tip = tips.length ? tips[calendarNumber % tips.length] : null;
+  const tipCard = settings.showTip && tip ? '<article class="tip-card"><span class="tip-glyph">' + icon('lightbulb', 22) + '</span><p class="eyebrow">Consejo del día</p><p class="tip-text">' + esc(tip.text) + '</p><span class="tip-moment">' + esc(tip.moment) + '</span></article>' : '';
+  const beforePlan = ctx.day < settings.startDate ? '<p class="before-plan">' + icon('calendar', 14) + ' Inicio previsto el ' + esc(dayLabel(settings.startDate)) + '. Hoy puedes practicar por anticipado.</p>' : '';
+  ctx.root.innerHTML = '<header class="page-head today-head"><div><h1>Hoy</h1><p class="day-date">' + esc(ctx.dateLabel) + '</p>' + beforePlan + '</div></header>' +
+    (next ? hero(next, settings.focusMinutes) : '<article class="next-practice day-closed"><div class="next-text"><div class="next-kicker"><i></i> PRÁCTICAS DE HOY</div><h2>' + (tracked.length ? 'Jornada registrada' : 'Día libre') + '</h2><p>' + (tracked.length ? 'Puedes consultar cada registro en tu agenda.' : 'Tu plan deja este día libre de bloques de práctica.') + '</p></div></article>') +
+    (next?.kind === 'movement' ? warmupResource(settings) : '') +
+    '<div class="today-grid"><section class="card agenda-card"><div class="section-title"><h2>Agenda de hoy</h2><span class="agenda-count">' + tracked.length + ' prácticas</span></div><div class="agenda-rows">' +
+    agendaHtml(items, records, next, ctx.day) + '</div></section><div class="today-side"><article class="card today-count"><div class="section-title"><h2>Metas completas</h2>' + icon('flag', 18) + '</div><div class="count-value">' + done + '<small> / ' + tracked.length + '</small></div><progress aria-label="Metas completas hoy" max="' + (tracked.length || 1) + '" value="' + done + '"></progress><p>Prácticas con objetivo completo hoy</p></article>' + tipCard + '</div></div>';
+  if (poemInProgress) {
+    const resume=document.createElement('button');
+    resume.type='button';resume.className='btn';resume.dataset.resumePoem='';
+    resume.textContent='Continuar '+settings.poetry.label.toLocaleLowerCase('es')+' · '+poemInProgress.poetry.poem.title;
+    ctx.root.querySelector('.page-head').append(resume);
+    observed(resume,'click',()=>openRecovery(ctx,poemInProgress),ctx);
+  }
+  if (next) {
+    const actions = {
+      start: () => start(ctx, next, 'full'),
+      minimum: () => {
+        const d = openDialog(ctx, 'Versión mínima', '<p class="pd-sub">' + esc(next.name) + '</p><p>' + esc(next.minimum) + '</p><p class="field-hint">' +
+          (settings.minFocusMinutes === 0 ? 'Sin cuenta regresiva' : 'Bloque de ' + esc(settings.minFocusMinutes ?? 2) + ' min') +
+          ' · Puedes terminar antes.</p><button class="btn primary" data-begin>Empezar mínimo</button>');
+        observed(d.querySelector('[data-begin]'), 'click', () => start(ctx, next, 'minimum'), ctx);
+      },
+      done: () => confirmation(ctx, next),
+      miss: () => miss(ctx, next),
+      rest: () => recordRest(ctx, ctx.day, next)
+    };
+    ctx.root.querySelectorAll('[data-act]').forEach(b => observed(b, 'click', actions[b.dataset.act], ctx));
+  }
+  ctx.root.querySelectorAll('[data-item]').forEach(b => observed(b, 'click', () => {
+    const id = b.dataset.item;
+    const r = records[keyFor(ctx.day, id)];
+    if (r) return r.status === 'missed' ? openRecovery(ctx, r) : showRecord(ctx, r);
+    chosen = id;
+    renderToday(ctx);
+    const startButton = ctx.root.querySelector('[data-act="start"]');
+    startButton?.focus({ preventScroll: true });
+    startButton?.scrollIntoView({ block: 'nearest' });
+  }, ctx));
+}
+
+function renderSession(ctx, s) {
+  const activity = { id: s.habitId, name: s.name, kind: s.kind };
+  const free = s.targetMinutes === 0;
+  const isDone = s.finishing || (!free && elapsed(s) >= s.targetMinutes * 60000);
+  const head = '<header class="page-head"><p class="eyebrow">Sesión de práctica</p><h1>' + esc(s.name) + '</h1><p class="day-date">' + esc(dayLabel(s.day)) + (s.mode === 'minimum' ? ' · Versión mínima' : '') + '</p></header>';
+  if (isDone) {
+    ctx.root.innerHTML = head + '<section class="card session-confirm" data-confirmation></section><button class="btn quiet abandon" data-abandon>Cerrar sin registrar práctica</button>';
+    confirmation(ctx, activity, s);
+    bindAbandon(ctx, s);
+    return;
+  }
+  const paused = s.startedAt == null;
+  ctx.root.innerHTML = head + '<section class="next-practice session-clock"><div class="next-text"><div class="next-kicker"><i></i>' + (paused ? ' EN PAUSA' : ' BLOQUE EN CURSO') +
+    '</div><div class="countdown" role="timer" aria-label="' + (free ? 'Tiempo transcurrido' : 'Tiempo restante') + '"></div><div class="session-target">' + (free ? 'Sin cuenta regresiva' : 'Bloque de ' + esc(s.targetMinutes) + ' min') + (s.mode === 'minimum' ? ' · ' + esc(s.minimum) : '') +
+    '</div><div class="hero-actions"><button class="btn nx-start" data-toggle>' + icon(paused ? 'play' : 'pause', 16) + (paused ? ' Reanudar' : ' Pausar') + '</button><button class="btn nx-min" data-finish>Finalizar bloque</button></div></div></section>' +
+    (s.kind === 'movement' ? warmupResource(ctx.data.settings) : '') +
+    '<section class="card focus-notes"><h2>Durante el bloque</h2><div><button class="btn quiet" data-return>' + icon('rotate-ccw', 16) + ' Me distraje y vuelvo</button><span class="muted"> Vueltas al foco: <b data-returns>' + s.returns + '</b></span></div>' +
+    '<label class="field"><span>Lo miro después</span><textarea rows="2" maxlength="600" data-later>' + esc(s.later) + '</textarea></label><button class="btn quiet" data-save-note>Guardar nota</button></section><button class="btn quiet abandon" data-abandon>Cerrar sin registrar práctica</button>';
+  const counter = ctx.root.querySelector('.countdown');
+  const note = ctx.root.querySelector('[data-later]');
+  let noteBase=s.later;
+  const showNoteConflict=stored=>{
+    ctx.root.querySelector('[data-note-conflict]')?.remove();
+    const section=document.createElement('section');
+    section.dataset.noteConflict='';
+    section.innerHTML='<h3>Nota guardada en otra pestaña</h3><blockquote></blockquote><p>Compara este texto con tu borrador. Puedes combinarlos en «Lo miro después».</p><button type="button" class="btn">He comparado las notas</button>';
+    section.querySelector('blockquote').textContent=stored || '(Nota vacía)';
+    section.querySelector('button').onclick=()=>{
+      noteBase=stored;
+      section.remove();
+      note.focus();
+      ctx.flash('Guarda la nota cuando el borrador contenga la versión que quieras conservar.');
+    };
+    note.closest('label').after(section);
+  };
+  const change = async (fn, checkClock=true) => {
+    const draft=note.value.slice(0,600), base=noteBase;
+    let conflicting;
+    try {
+      await ctx.save(data=>{
+        const active=checkSession(data,s.id);
+        if (checkClock && (active.finishing!==s.finishing || active.startedAt!==s.startedAt || active.elapsedMs!==s.elapsedMs)) {
+          throw new Error('El temporizador cambió en otra pestaña. Guarda primero tu nota para actualizar la sesión.');
+        }
+        if (draft!==base) {
+          if (active.later!==base && active.later!==draft) {
+            conflicting=active.later;
+            throw new Error('Hay dos versiones de la nota. Revisa ambas antes de guardar.');
+          }
+          active.later=draft;
+        }
+        fn(active);
+      });
+    } catch(error) {
+      if (conflicting!==undefined) showNoteConflict(conflicting);
+      throw error;
+    }
+    await ctx.refresh();
+  };
+  const refreshTime = () => {
+    if (!counter.isConnected) { clearInterval(timerInterval); return; }
+    const seconds = free ? Math.floor(elapsed(s) / 1000) : Math.ceil((s.targetMinutes * 60000 - elapsed(s)) / 1000);
+    counter.textContent = String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+    if (!free && seconds <= 0 && !counter.dataset.finishing) {
+      counter.dataset.finishing = '1';
+      clearInterval(timerInterval);
+      change(active => { active.elapsedMs = elapsed(active); active.startedAt = null; active.finishing = true; })
+        .catch(error => { delete counter.dataset.finishing; ctx.flash(error.message); });
+    }
+  };
+  timerInterval = setInterval(refreshTime, 350);
+  refreshTime();
+  observed(ctx.root.querySelector('[data-toggle]'), 'click', () => change(active => {
+    if (paused && active.startedAt == null) active.startedAt = Date.now();
+    if (!paused && active.startedAt != null) { active.elapsedMs = elapsed(active); active.startedAt = null; }
+  }), ctx);
+  observed(ctx.root.querySelector('[data-finish]'), 'click', () => change(active => {
+    active.elapsedMs = elapsed(active); active.startedAt = null; active.finishing = true;
+  }), ctx);
+  observed(ctx.root.querySelector('[data-return]'), 'click', async () => {
+    await ctx.save(data=>{
+      const active=checkSession(data,s.id);
+      if (active.finishing) throw new Error('El bloque ya terminó. Revisa la sesión para confirmar lo practicado.');
+      active.returns+=1;
+    });
+    const count=ctx.root.querySelector('[data-returns]');
+    if (count && ctx.data.session) count.textContent=ctx.data.session.returns;
+  }, ctx);
+  observed(ctx.root.querySelector('[data-save-note]'), 'click', async () => {
+    await change(() => {}, false); ctx.flash('Nota guardada para después.');
+  }, ctx);
+  bindAbandon(ctx, s);
+}
+function bindAbandon(ctx, s) {
+  observed(ctx.root.querySelector('[data-abandon]'), 'click', () => {
+    const expected=JSON.stringify(ctx.data.session);
+    const dialog = openDialog(ctx, '¿Cerrar este bloque?', '<p>Se descartarán el tiempo y las notas de esta sesión. Para conservar lo practicado, vuelve y finaliza el bloque.</p><div class="row"><button class="btn quiet" data-back>Volver</button><button class="btn" data-clear>Descartar sesión</button></div>');
+    dialog.querySelector('[data-back]').onclick = () => dialog.close();
+    observed(dialog.querySelector('[data-clear]'), 'click', async () => {
+      await ctx.save(data => {
+        const active=checkSession(data,s.id);
+        if (JSON.stringify(active)!==expected) throw new Error('El bloque cambió en otra pestaña. Vuelve a revisarlo antes de descartarlo.');
+        data.session=null;
+      });
+      dialog.close();
+      await ctx.refresh();
+    }, ctx);
+  }, ctx);
+}
+
+function summarize(records,startDay,endDay) {
+  const counts = Object.fromEntries(Object.keys(labels).map(k => [k, 0]));
+  const days = new Set();
+  let minutes = 0, pages = 0, internalReturns = 0, poetryMinutes=0;
+  for (const r of records) {
+    if(r.day>=startDay && r.day<=endDay) counts[r.status]++;
+    if (!practiced(r) || (r.status === 'returned' && r.practicedOnReturn === false)) continue;
+    const poem=r.poetry?.state==='done', practiceDay=poem ? r.poetry.completedDay : r.day;
+    if(practiceDay<startDay || practiceDay>endDay) continue;
+    days.add(practiceDay);
+    if(poem) poetryMinutes+=r.speakMinutes;
+    minutes += r.minutes;
+    pages += r.pages;
+    internalReturns += r.returns;
+  }
+  return { counts, minutes, pages, days: days.size, internalReturns, poetryMinutes };
+}
+export function renderProgress(ctx) {
+  const startDay = dayShift(ctx.day, -(progressWindow - 1));
+  const rows = Object.values(ctx.data.records).filter(r => r.day >= startDay && r.day <= ctx.day).sort((a, b) => b.day.localeCompare(a.day) || b.updatedAt - a.updatedAt);
+  const { counts, minutes, pages, days, internalReturns, poetryMinutes } = summarize(Object.values(ctx.data.records),startDay,ctx.day);
+  const week = dayShift(ctx.day, -((weekDay(ctx.day) + 6) % 7));
+  const review = ctx.data.reviews[week];
+  const stat = (name, value, symbol) => '<div class="card stat-box"><span class="stat-glyph">' + icon(symbol, 19) + '</span><strong>' + esc(fmt(value)) + '</strong><span>' + esc(name) + '</span></div>';
+  const outcomes = Object.entries(labels).map(([k, label]) => '<div class="outcome-line"><span class="status-dot status-' + k + '"></span><span>' + label + '</span><b>' + counts[k] + '</b></div>').join('');
+  const historyList = list => list.map(r => {
+    const poem=r.poetry?.state==='done', kind=poem?'english':r.kind;
+    const duration=fmt(r.minutes)+(poem?' min de inglés oral':' min');
+    return '<button class="history-line" type="button" data-record="'+esc(keyFor(r.day,r.habitId))+'"><span class="agenda-icon ai-'+esc(kind)+'">'+
+      activityIcon({kind},17)+'</span><span><strong>'+esc(r.name)+'</strong><small>'+esc(dayLabel(r.day))+' · '+esc(duration)+'</small></span><em>'+labels[r.status]+'</em></button>';
+  }).join('');
+  const history = historyList(rows);
+  ctx.root.innerHTML = '<header class="page-head"><h1>Progreso</h1><p class="day-date">' + dayLabel(startDay) + ' – ' + dayLabel(ctx.day) + '</p></header>' +
+    '<div class="window-select" aria-label="Ventana de progreso">' + [7, 28].map(n => '<button data-window="' + n + '" aria-pressed="' + (n === progressWindow) + '">' + n + ' días</button>').join('') + '</div>' +
+    '<div class="stats-strip">' + stat('Minutos practicados', minutes, 'clock') + stat('Páginas leídas', pages, 'book') + stat('Días practicados', days, 'calendar') + stat('Prácticas retomadas', counts.returned, 'rotate-ccw') + '</div>' +
+    '<div class="progress-panels"><section class="card"><h2>Resultados</h2><p class="completion-total"><b>' + counts.full + ' / ' + rows.length + '</b> registros con meta completa</p><p class="field-hint">El total cuenta decisiones guardadas. Las prácticas sin registrar quedan fuera.</p>' + outcomes + '<p class="field-hint">Vueltas al foco dentro de sesiones: ' + internalReturns + '.</p><p class="field-hint">Poesía en inglés oral · '+esc(fmt(poetryMinutes))+' min incluidos en el tiempo practicado, en la fecha de la lectura.</p></section>' +
+    '<section class="card"><h2>Revisión semanal</h2><p class="field-hint">Semana del ' + dayLabel(week) + '. Puedes mantener, reducir o ajustar la carga según tu experiencia.</p>' +
+    '<form class="form-stack"><label class="field"><span>Para esta semana quiero</span><select name="decision">' + [['mantener','Mantener la carga'],['reducir','Reducir la carga'],['ajustar','Ajustar la carga']].map(([v,t]) => option(v,t,review?.decision === v)).join('') + '</select></label>' +
+    textarea('Qué me funcionó y qué cambiaría', 'note', review?.note ?? '') + '<p class="field-hint">Duraciones para considerar: ' + ctx.data.settings.steps.map(n => esc(n)).join(', ') + ' min. Elige tu propio ritmo en Plan.</p><div class="row"><button class="btn primary" type="submit">Guardar revisión</button><button class="btn quiet" type="button" data-plan>Editar plan</button></div></form></section></div>' +
+    '<section class="card history-card"><h2>Historial</h2>' + (history || '<p class="muted">Tus decisiones de estos ' + progressWindow + ' días aparecerán aquí.</p>') +
+    '<details><summary>Consultar otra fecha</summary><label class="field">Fecha del registro<input type="date" data-history-day></label><div data-history-results aria-live="polite"></div></details></section>';
+  ctx.root.querySelectorAll('[data-window]').forEach(b => observed(b, 'click', () => { progressWindow = Number(b.dataset.window); renderProgress(ctx); }, ctx));
+  const historyPanel = ctx.root.querySelector('.history-card');
+  observed(historyPanel, 'click', e => {
+    const button=e.target.closest('[data-record]');
+    if(button) showRecord(ctx,ctx.data.records[button.dataset.record]);
+  },ctx);
+  observed(historyPanel.querySelector('[data-history-day]'),'change',e=>{
+    const records=Object.values(ctx.data.records).filter(r=>r.day===e.target.value);
+    historyPanel.querySelector('[data-history-results]').innerHTML=historyList(records)||'<p class="muted">Sin registros para esa fecha.</p>';
+  },ctx);
+  observed(ctx.root.querySelector('[data-plan]'), 'click', () => ctx.go('plan'), ctx);
+  bindSubmit(ctx, ctx.root, async f => {
+    const updated = { day: week, decision: f.get('decision'), note: getText(f, 'note'), dateSaved: Date.now() };
+    await ctx.save(data => {
+      if (JSON.stringify(data.reviews[week])!==JSON.stringify(review)) throw new Error('La revisión cambió en otra pestaña. Copia tu borrador antes de cargar la versión guardada.');
+      data.reviews[week]=updated;
+    });
+    await ctx.refresh();
+    ctx.flash('Revisión guardada. Puedes aplicar los cambios que elijas en Plan.');
+  });
+}
+
+function rewardPrompt(topic) {
+  return 'He terminado una práctica y quiero una recompensa de unos 10 minutos sobre ' + topic + '. Busca una propuesta poco conocida con fuentes verificables y enlaces reales. Separa hechos comprobados, incertidumbre, hipótesis y ficción o tradición cultural. En temas de salud distingue calidad de evidencia y evita promesas. Para libros indica autor, título, edición en español y acceso legal; si no lo confirmas, dilo. Recomienda una sola cosa, explica por qué podría interesarme y sugiere un siguiente paso breve. No abras nuevas cadenas de recomendaciones.';
+}
+export function canEarnReward(record) {
+  if (!record) return false;
+  if (['full', 'minimum'].includes(record.status)) return true;
+  if (record.status !== 'returned') return false;
+  if (typeof record.practicedOnReturn === 'boolean') return record.practicedOnReturn;
+  return practicedReturns.has(record.note?.split(' · ')[0]);
+}
+
+export function supportsSavedReward(record) {
+  return canEarnReward(record) || (Array.isArray(record?.edits) && record.edits.some(edit=>canEarnReward(edit.before)));
+}
+
+async function saveReward(ctx, key) {
+  await ctx.save(data => {
+    ensureFree(data);
+    if (data.rewards[key]) return;
+    const record = data.records[key];
+    if (!canEarnReward(record)) throw new Error('Confirma lo practicado antes de guardar una propuesta.');
+    const latest = Object.values(data.rewards).sort((a,b) => b.createdAt - a.createdAt)[0];
+    const topics=guideFor(data.settings).rewardTopics;
+    const topic = topics[(topics.indexOf(latest?.topic) + 1) % topics.length];
+    data.rewards[key] = { day: record.day, habitId: record.habitId, topic, prompt: rewardPrompt(topic), createdAt: Math.max(Date.now(), (latest?.createdAt || 0) + 1), usedDay: null };
+  });
+  await ctx.refresh();
+  ctx.flash('Propuesta guardada.');
+}
+function viewPrompt(ctx, reward) {
+  const dialog = openDialog(ctx, 'Tu exploración de 10 minutos', '<p class="pd-sub">' + esc(reward.topic) + '</p><label class="field"><span>Prompt para tu IA</span><textarea rows="7" readonly>' + esc(reward.prompt) + '</textarea></label><button class="btn primary" data-copy>' + icon('copy', 16) + ' Copiar prompt</button>');
+  observed(dialog.querySelector('[data-copy]'), 'click', async () => {
+    const area = dialog.querySelector('textarea');
+    try {
+      await navigator.clipboard.writeText(area.value);
+      ctx.flash('Prompt copiado.');
+    } catch {
+      area.focus(); area.select(); ctx.flash('El texto está seleccionado. Usa Copiar en el menú del dispositivo.');
+    }
+  }, ctx);
+}
+function startExploration(ctx, key) {
+  const dialog = openDialog(ctx, 'Exploración del día', '<p>Reserva unos 10 minutos después de tus bloques. Las demás propuestas quedan guardadas.</p><div class="row"><button class="btn primary" data-show>Ya terminé mis bloques</button><button class="btn quiet" data-back>Dejar para después</button></div>');
+  dialog.querySelector('[data-back]').onclick = () => dialog.close();
+  observed(dialog.querySelector('[data-show]'), 'click', async () => {
+    await ctx.save(data => {
+      ensureFree(data);
+      const reward = data.rewards[key];
+      if (!reward || (reward.usedDay && reward.usedDay !== ctx.day)) throw new Error('Esta exploración ya se utilizó.');
+      if (Object.entries(data.rewards).some(([k, r]) => k !== key && r.usedDay === ctx.day)) throw new Error('Ya elegiste la exploración de hoy.');
+      reward.usedDay = ctx.day;
+    });
+    dialog.close();
+    await ctx.refresh();
+    viewPrompt(ctx, ctx.data.rewards[key]);
+  }, ctx);
+}
+export function renderRewards(ctx) {
+  if (ctx.data.session) return ctx.go('today');
+  const rewards = Object.entries(ctx.data.rewards).sort((a,b) => b[1].createdAt - a[1].createdAt);
+  const eligible = Object.entries(ctx.data.records).filter(([k, r]) => canEarnReward(r) && !ctx.data.rewards[k]).sort((a,b) => b[1].updatedAt - a[1].updatedAt);
+  const usedToday = rewards.some(([,r]) => r.usedDay === ctx.day);
+  const queue = rewards.filter(([,r]) => !r.usedDay || r.usedDay === ctx.day);
+  const archived = rewards.filter(([,r]) => r.usedDay && r.usedDay !== ctx.day);
+  const label = (r) => ctx.data.records[keyFor(r.day,r.habitId)]?.name ?? r.habitId;
+  ctx.root.innerHTML = '<header class="page-head"><h1>Recompensas</h1><p class="day-date">Una exploración de 10 minutos al terminar tus bloques.</p></header>' +
+    '<section class="card reward-card"><h2>Propuestas guardadas</h2>' +
+    (queue.length ? queue.map(([k,r]) => '<div class="reward-row"><span class="agenda-icon">' + icon('bookmark', 18) + '</span><div><strong>' + esc(r.topic) + '</strong><small>' + esc(label(r)) + ' · ' + dayLabel(r.day) + '</small></div>' +
+      (r.usedDay === ctx.day ? '<button class="btn quiet" data-view="' + esc(k) + '">Ver prompt de hoy</button>' : usedToday ? '<em>Para después</em>' : '<button class="btn quiet" data-explore="' + esc(k) + '">Elegir para hoy</button>') + '</div>').join('') : '<p class="muted">Aquí aparecerán las propuestas que guardes.</p>') + '</section>' +
+    '<section class="card reward-card"><h2>Prácticas con recompensa disponible</h2>' +
+    (eligible.length ? eligible.map(([k,r]) => '<div class="reward-row"><span class="agenda-icon">' + activityIcon(r,18) + '</span><div><strong>' + esc(r.name) + '</strong><small>' + dayLabel(r.day) + ' · ' + labels[r.status] + '</small></div><button class="btn quiet" data-generate="' + esc(k) + '">Guardar propuesta</button></div>').join('') : '<p class="muted">Puedes guardar una propuesta después de una meta, un mínimo o un regreso con práctica confirmada.</p>') +
+    '</section>' + (archived.length ? '<details class="card reward-card"><summary>Exploraciones anteriores (' + archived.length + ')</summary>' + archived.map(([,r]) => '<p>' + esc(r.topic) + ' · ' + dayLabel(r.usedDay) + '</p>').join('') + '</details>' : '');
+  ctx.root.querySelectorAll('[data-generate]').forEach(b => observed(b, 'click', () => saveReward(ctx, b.dataset.generate), ctx));
+  ctx.root.querySelectorAll('[data-explore]').forEach(b => observed(b, 'click', () => startExploration(ctx, b.dataset.explore), ctx));
+  ctx.root.querySelectorAll('[data-view]').forEach(b => observed(b, 'click', () => viewPrompt(ctx, ctx.data.rewards[b.dataset.view]), ctx));
+}
+
+const textValue = (s, max = 1200) => typeof s === 'string' && s.length <= max;
+const numValue = (n, max = Number.MAX_SAFE_INTEGER) => Number.isFinite(n) && n >= 0 && n <= max;
+const uint = (n, max = Number.MAX_SAFE_INTEGER) => numValue(n, max) && Number.isSafeInteger(n);
+const dict = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+const validDate = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) && !Number.isNaN(Date.parse(d + 'T12:00:00Z')) && new Date(d + 'T12:00:00Z').toISOString().slice(0, 10) === d;
+const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128 && !id.includes('|');
+const validKind = k => typeof k === 'string' && Object.hasOwn(meta, k);
+function validSession(s) {
+  if (s === null) return true;
+  return dict(s) && validId(s.id) && validDate(s.day) && validId(s.habitId) && textValue(s.name, 200) && validKind(s.kind) && textValue(s.minimum) &&
+    ['full','minimum'].includes(s.mode) && numValue(s.targetMinutes, 1440) && (s.targetMinutes > 0 || s.mode === 'minimum') &&
+    numValue(s.elapsedMs, s.targetMinutes === 0 ? Number.MAX_SAFE_INTEGER : s.targetMinutes * 60000) &&
+    (s.startedAt === null || uint(s.startedAt)) && uint(s.returns) && textValue(s.later, 600) && typeof s.finishing === 'boolean' && (!s.finishing || s.startedAt === null);
+}
+function validRecord(r) {
+  if (!validRecordValue(r)) return false;
+  if (r.edits === undefined) return true;
+  return Array.isArray(r.edits) && r.edits.every(e => dict(e) && uint(e.at, 8640000000000000) && dict(e.before) &&
+    e.before.edits === undefined && e.before.day === r.day && e.before.habitId === r.habitId &&
+    e.before.kind === r.kind && validRecordValue(e.before));
+}
+function validRecordValue(r) {
+  if (!dict(r) || !validDate(r.day) || !validId(r.habitId) || !validKind(r.kind) || !Object.hasOwn(labels, r.status) || !textValue(r.name, 200)) return false;
+  if (!validMovement(r) || !validPoetryRecord(r)) return false;
+  if (r.practicedOnReturn !== undefined && (r.status !== 'returned' || typeof r.practicedOnReturn !== 'boolean')) return false;
+  if (![r.minutes, r.listenMinutes, r.speakMinutes].every(n => numValue(n, 1440)) || r.speakMinutes > r.minutes || r.listenMinutes > r.minutes) return false;
+  if (!uint(r.pages, 1000000) || !uint(r.returns) || !uint(r.updatedAt)) return false;
+  if (![r.book,r.idea1,r.idea2,r.practice,r.discomfort,r.note,r.reason,r.later].every(s => textValue(s))) return false;
+  if (r.pageStart === null || r.pageEnd === null) return r.pageStart === null && r.pageEnd === null && r.pages === 0;
+  return uint(r.pageStart, 1000000) && r.pageStart >= 1 && uint(r.pageEnd, 1000000) && r.pageEnd >= r.pageStart && r.pages === r.pageEnd - r.pageStart + 1;
+}
+export function validatePracticeData(data) {
+  if (!dict(data) || !dict(data.records) || !dict(data.rewards) || !dict(data.reviews) || !validSession(data.session)) return false;
+  if (data.session && data.records[keyFor(data.session.day, data.session.habitId)]) return false;
+  for (const [key, r] of Object.entries(data.records)) if (!validRecord(r) || key !== keyFor(r.day,r.habitId)) return false;
+  if (!validPoetryDays(data.records)) return false;
+  const used = new Set();
+  for (const [key, r] of Object.entries(data.rewards)) {
+    if (!dict(r) || !validDate(r.day) || !validId(r.habitId) || key !== keyFor(r.day,r.habitId) || !supportsSavedReward(data.records[key])) return false;
+    if (!textValue(r.topic,200) || !textValue(r.prompt, 4000) || !uint(r.createdAt)) return false;
+    if (r.usedDay !== null) {
+      if (!validDate(r.usedDay) || used.has(r.usedDay)) return false;
+      used.add(r.usedDay);
+    }
+  }
+  return Object.entries(data.reviews).every(([d, r]) => validDate(d) && dict(r) && r.day === d && ['mantener','reducir','ajustar'].includes(r.decision) && textValue(r.note,600) && uint(r.dateSaved));
+}
