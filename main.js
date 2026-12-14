@@ -1,6 +1,6 @@
 import {language} from './plantilla.js';
 import {read,change,getBlob} from './store.js';
-import {renderToday,renderProgress,renderRewards,renderSession} from './practice.js';
+import {renderToday,renderProgress,renderRewards,renderSession,hasPracticeDraft} from './practice.js';
 import {getDay,hasDailyPlan} from './daily.js';
 import {renderPlan} from './plan.js';
 import {renderVoices,stopAudio} from './voices.js';
@@ -30,6 +30,11 @@ root.addEventListener('change',rememberEdit);
 function hasDraft(){
   for(const field of edited)if(!root.contains(field))edited.delete(field);
   return edited.size>0 || Boolean(root.querySelector('dialog[open],#apply-import'));
+}
+// Los borradores del temporizador también cuentan al decidir si es seguro recargar.
+export function canOpenUpdate(){
+  return Boolean(ctx.data) && !hasDraft() && !importing && !picker && !writes &&
+    !hasPracticeDraft(ctx.data.session);
 }
 function deferRefresh(){
   draftNotice.querySelector('p').textContent='La fecha o los datos cambiaron. Conservamos esta vista para que puedas terminar de editar.';

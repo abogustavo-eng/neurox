@@ -43,3 +43,13 @@ input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{bo
   .field input,.field textarea,select{font-size:1rem}
 }
 @media(max-width:365px){#practice-banner button .icon:last-child{display:none}}
+
+/* La versión visible permite comprobar la actualización sin salir de la vista. */
+#check-update{display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:4px 7px;border:0;border-radius:8px;background:transparent;color:#35627e}
+#check-update small{margin:0;font-size:.74rem;color:inherit}
+#check-update:hover{background:#e4f1f5}
+#check-update .update-label{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+#update-status:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:12px clamp(16px,4vw,64px);background:#e4f3f7;border-bottom:1px solid #b7d9e0}
+#update-status [hidden]{display:none}
+#update-status p{flex:1 1 20rem;margin:0;font-size:.92rem;color:#1d4e64}
+@media(max-width:760px){.topbar{padding-block:2px}.crumb button{margin-left:4px}#update-status .btn{flex:1 1 auto}}

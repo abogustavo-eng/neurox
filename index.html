@@ -11,10 +11,10 @@
   <link rel="icon" href="./icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" type="image/png" href="./apple-touch-icon-r1.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./styles.css?version=0.3.4">
-  <link rel="stylesheet" href="./practice.css?version=0.3.4">
-  <link rel="stylesheet" href="./plan.css?version=0.3.4">
-  <link rel="stylesheet" href="./voices.css?version=0.3.4">
+  <link rel="stylesheet" href="./styles.css?version=0.3.5">
+  <link rel="stylesheet" href="./practice.css?version=0.3.5">
+  <link rel="stylesheet" href="./plan.css?version=0.3.5">
+  <link rel="stylesheet" href="./voices.css?version=0.3.5">
 </head>
 <body>
   <a class="skip" href="#content">Saltar al contenido</a>
@@ -27,7 +27,12 @@
       <button id="menu" class="btn quiet" aria-controls="nav-body" aria-expanded="false">Menú</button>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="crumb">Mi espacio <span aria-hidden="true">/</span> <b id="crumb">Hoy</b> <small id="build-version"></small></div><div class="profile"><span id="zone"></span><span class="avatar" id="avatar"></span></div></header>
+      <header class="topbar"><div class="crumb">Mi espacio <span aria-hidden="true">/</span> <b id="crumb">Hoy</b> <button id="check-update" type="button" aria-label="Buscar actualizaciones de NEUROX" title="Buscar actualizaciones" disabled><small id="build-version"></small><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.8 7.2M20 4v6h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="update-label">Buscar actualizaciones</span></button></div><div class="profile"><span id="zone"></span><span class="avatar" id="avatar"></span></div></header>
+      <aside id="update-status" hidden aria-label="Actualización de NEUROX">
+        <p role="status"></p>
+        <button type="button" class="btn primary" data-apply-update hidden>Abrir nueva versión</button>
+        <button type="button" class="btn quiet" data-hide-update>Cerrar aviso</button>
+      </aside>
       <aside id="practice-banner" hidden aria-label="Práctica pendiente"></aside>
       <input id="daily-plan-file" type="file" accept=".json,application/json" hidden aria-label="Seleccionar mi plan diario">
       <main id="content" tabindex="-1" aria-busy="true"><p>Abriendo tu cuaderno…</p></main>
@@ -35,6 +40,6 @@
   </div>
   <div id="notice" role="status" aria-live="polite"></div>
   <noscript>Activa JavaScript para abrir NEUROX.</noscript>
-  <script type="module" src="./arranque.js?version=0.3.4"></script>
+  <script type="module" src="./arranque.js?version=0.3.5"></script>
 </body>
 </html>

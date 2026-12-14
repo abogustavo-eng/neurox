@@ -1,82 +1,142 @@
-// Este módulo se solicita con la versión en la URL para atravesar una caché anterior.
-const version='0.3.4';
-const workerURL=new URL('./sw.js?version='+version,import.meta.url).href;
+// La URL registrada por el icono antiguo puede terminar en ?version=0.3.2
+// y estar sirviendo un programa nuevo. Preguntar al controlador por su código.
+const version='0.3.5';
 const scope=new URL('./',import.meta.url).href;
+const workerURL=new URL('./sw.js',scope).href;
 const sw=navigator.serviceWorker;
 const content=document.getElementById('content');
 const offline=document.getElementById('offline-status');
-// Al actualizar desde el icono se puede instalar código nuevo en la URL
-// anterior. Comprueba la versión que controla realmente esta ventana.
-const verified=new WeakSet();
-const isCurrent=worker=>worker?.scriptURL===workerURL || verified.has(worker);
+const checkButton=document.getElementById('check-update');
+const panel=document.getElementById('update-status');
+const message=panel.querySelector('p');
+const applyButton=panel.querySelector('[data-apply-update]');
+let app,registration,checking,available='',lastCheck=0;
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
 function identify(worker){
-  if(!worker||isCurrent(worker))return Promise.resolve();
+  if(!worker)return Promise.resolve('');
   return new Promise(resolve=>{
     const channel=new MessageChannel();
-    const finish=()=>{clearTimeout(timer);channel.port1.close();resolve();};
-    const timer=setTimeout(finish,1200);
-    channel.port1.onmessage=event=>{
-      if(event.data?.version===version)verified.add(worker);
-      finish();
-    };
+    const finish=value=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+    const timer=setTimeout(()=>finish(''),1800);
+    channel.port1.onmessage=e=>finish(e.data?.version||'');
     try{worker.postMessage({type:'neurox-version'},[channel.port2]);}
-    catch{finish();}
+    catch{finish('');}
   });
 }
 
-async function openApp() {
-  const shared=await import('./shared.js');
-  if (shared.VERSION!==version) throw new Error('El navegador aún entrega archivos de la versión anterior. Guarda tus cambios, cierra las pestañas de NEUROX y vuelve a abrir NEUROX con conexión.');
-  await import('./main.js');
-  document.getElementById('build-version').textContent='v'+shared.VERSION;
+function show(text,apply=false){
+  panel.hidden=false;
+  message.textContent=text;
+  applyButton.hidden=!apply;
 }
-function showError(error) {
+function announce(){
+  if(!available)return;
+  show('Versión '+available+' lista. Puedes abrirla cuando termines de editar.',true);
+}
+function moreRecent(candidate){
+  if(!/^\d+\.\d+\.\d+$/.test(candidate))return false;
+  const parts=version.split('.').map(Number);
+  for(const [i,n] of candidate.split('.').map(Number).entries()){
+    if(n!==parts[i])return n>parts[i];
+  }
+  return false;
+}
+async function inspectController(){
+  const source=sw.controller;
+  const actual=await identify(source);
+  if(!source||source!==sw.controller)return '';
+  if(actual===version)offline.textContent='Disponible sin conexión';
+  if(moreRecent(actual)){available=actual;announce();}
+  return actual;
+}
+
+async function register(){
+  const reg=await sw.register(workerURL,{scope,updateViaCache:'none'});
+  registration=reg;
+  return reg;
+}
+
+async function check(manual=false){
+  if(!sw||!app)return;
+  if(available){announce();return;}
+  if(!manual && (Date.now()-lastCheck<60000 || (sw.controller && document.visibilityState!=='visible')))return;
+  if(manual)show('Buscando actualizaciones…');
+  if(!checking){
+    lastCheck=Date.now();
+    checking=(async()=>{
+      if(!registration||registration.active?.scriptURL!==workerURL)await register();
+      else await registration.update();
+      const limit=Date.now()+15000;
+      const installing=registration.installing;
+      while((registration.installing||registration.waiting||registration.active?.state==='activating')&&Date.now()<limit)await pause(150);
+      const actual=await inspectController();
+      if(available)return;
+      if(installing?.state==='redundant')throw Error('No se pudo verificar la descarga.');
+      if(actual!==version||registration.installing||registration.waiting)throw Error('Descarga en curso.');
+    })().finally(()=>{checking=null;});
+  }
+  try{
+    await checking;
+    if(manual && !available)show('NEUROX '+version+' está al día.');
+  }catch{
+    if(!sw.controller)offline.textContent='Sin copia sin conexión';
+    if(manual && !available)show('No se pudo confirmar la actualización. Tu cuaderno sigue disponible. Vuelve a intentarlo con conexión.');
+  }
+}
+panel.querySelector('[data-hide-update]').onclick=()=>{panel.hidden=true;};
+applyButton.onclick=()=>{
+  if(!available || !app)return;
+  // Comprobación síncrona en el último instante y solo por petición del usuario.
+  if(!app.canOpenUpdate()){
+    show('Guarda tus cambios y termina las operaciones abiertas antes de actualizar. Tu borrador sigue aquí.',true);
+    return;
+  }
+  location.reload();
+};
+checkButton.onclick=()=>check(true);
+async function openApp(){
+  const shared=await import('./shared.js');
+  if(shared.VERSION!==version)throw Error('Hay archivos de dos versiones. Vuelve a abrir el mismo icono con conexión.');
+  app=await import('./main.js');
+  document.getElementById('build-version').textContent='v'+shared.VERSION;
+  checkButton.disabled=!sw;
+}
+async function boot(){
+  if(!sw){
+    await openApp();offline.textContent='Sin copia sin conexión';return;
+  }
+  sw.addEventListener('controllerchange',()=>{inspectController().catch(()=>{});});
+  // Una vista en uso nunca se recarga por el cambio del controlador.
+  try{registration=await sw.getRegistration(scope);}catch{}
+  const prior=sw.controller;
+  if(prior && await inspectController()!==version){
+    content.textContent='Preparando la actualización de NEUROX…';
+    if(available){show('Hay una versión posterior disponible. Vuelve a abrir NEUROX.');return;}
+    // La portada nueva llegó por red mientras seguía activo un controlador viejo.
+    await register();
+    const until=Date.now()+18000;
+    while(await inspectController()!==version){
+      if(Date.now()>=until||available){
+        throw Error('No se pudo completar la actualización. Conserva el icono y vuelve a abrirlo con conexión.');
+      }
+      await pause(150);
+    }
+  }
+  await openApp();
+  if(!sw.controller)offline.textContent='Preparando la copia sin conexión';
+  const resume=()=>{if(document.visibilityState==='visible')check();};
+  document.addEventListener('visibilitychange',resume);
+  window.addEventListener('pageshow',e=>{if(e.persisted)resume();});
+  window.addEventListener('online',()=>{lastCheck=0;resume();});
+  check();
+}
+boot().catch(error=>{
   content.setAttribute('aria-busy','false');
   const card=document.createElement('section');
   card.className='card';
   card.innerHTML='<h1>No se pudo abrir NEUROX</h1><p></p><button type="button" class="btn">Reintentar</button>';
-  card.querySelector('p').textContent=error.message || 'Vuelve a abrir NEUROX con conexión para comprobar sus archivos.';
+  card.querySelector('p').textContent=error.message||'Comprueba la conexión sin borrar el almacenamiento de la aplicación.';
   card.querySelector('button').onclick=()=>location.reload();
   content.replaceChildren(card);
-}
-async function boot() {
-  if (!sw) {
-    await openApp();
-    offline.textContent='Sin copia sin conexión';
-    return;
-  }
-  let previous;
-  try { previous=await sw.getRegistration(scope); }
-  catch (error) { if (sw.controller) throw error; }
-  const prior=sw.controller || previous?.active;
-  await identify(prior);
-  const upgrading=prior && !isCurrent(prior);
-  const syncStatus=()=>{
-    if (isCurrent(sw.controller)) offline.textContent='Disponible sin conexión';
-  };
-  sw.addEventListener('controllerchange',syncStatus);
-  if (!upgrading) {
-    await openApp();
-    syncStatus();
-  } else {
-    content.innerHTML='<section class="card"><h1>Actualizando el cuaderno</h1><p role="status">Guarda los borradores y cierra las otras pestañas de NEUROX. Deja esta abierta. La actualización continuará cuando sea la única.</p></section>';
-  }
-  try {
-    const registration=await sw.register(workerURL,{scope,updateViaCache:'none'});
-    if (!upgrading) return;
-    while (!isCurrent(sw.controller)) {
-      const waiting=registration.waiting;
-      if (isCurrent(waiting)) waiting.postMessage({type:'neurox-activate-alone',version});
-      if (!registration.installing && !waiting && !isCurrent(registration.active)) {
-        throw new Error('No se pudo preparar la nueva caché. Cierra las demás pestañas de NEUROX, vuelve a abrir NEUROX con conexión e inténtalo de nuevo.');
-      }
-      await new Promise(resolve=>setTimeout(resolve,600));
-    }
-    await openApp();
-    syncStatus();
-  } catch (error) {
-    if (upgrading) throw error;
-    if (!isCurrent(sw.controller)) offline.textContent='Sin copia sin conexión';
-  }
-}
-boot().catch(showError);
+});

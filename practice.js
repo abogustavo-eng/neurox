@@ -220,6 +220,11 @@ function sessionDraft(s) {
   }
   return drafts.get(key);
 }
+export function hasPracticeDraft(session) {
+  if (!session) return false;
+  const draft = sessionDraft(session);
+  return Boolean(draft.fields || (draft.later != null && draft.later !== session.later));
+}
 function writeDraft(s, value) {
   const key = 'neurox-practice-' + s.id;
   if (value) drafts.set(key, value);
