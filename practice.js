@@ -388,9 +388,9 @@ function openIphoneAccess(ctx) {
       <button type="button" class="btn" data-copy-link>${icon('copy',16)} Copiar enlace</button>
       <span role="status" aria-live="polite"></span>
     </div>
-    <p>Abre la Cámara del iPhone, apunta al QR y toca el enlace. Ábrelo en Safari. Después pulsa Compartir → Añadir a pantalla de inicio → Abrir como app web → Añadir</p>
-    <p class="field-hint">Si se abre otro navegador, copia el enlace y ábrelo en Safari</p>
-    <p class="iphone-note">Este QR abre la aplicación. Tu plan y tus voces se trasladan por separado</p>`);
+    <p>Si ya tienes el cerebro azul en el iPhone, abre ese icono con conexión. Si falta la lista, toca <strong>Aplicar mi plan diario</strong> y elige tu JSON privado.</p>
+    <p class="field-hint">Para el primer acceso, escanea el QR con la Cámara, abre el enlace en Safari y elige Compartir → Añadir a pantalla de inicio.</p>
+    <p class="iphone-note">El QR abre NEUROX. Los registros y las voces permanecen en cada dispositivo.</p>`);
   dialog.classList.add('iphone-dialog');
   dialog.querySelector('.pd-close').textContent='Cerrar';
   const status=dialog.querySelector('[role="status"]');

@@ -381,3 +381,11 @@
   .daily-progress .section-title { align-items:baseline; }
   .plan-import-notice .btn { width:100%; }
 }
+
+/* En pantallas estrechas la fecha ocupa una línea antes de las acciones. */
+@media(max-width:600px){
+  .reward-card .reward-row { flex-wrap:wrap; gap:8px; }
+  .reward-card .reward-row>div { flex:1 1 calc(100% - 44px); }
+  .reward-card .reward-row>.btn { margin-left:0; padding-inline:12px; }
+  .reward-card article.reward-row>div { flex-basis:100%; }
+}
