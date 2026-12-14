@@ -297,3 +297,66 @@
   .daily-row h4 { font-size: .87rem; }
   .daily-close, .daily-progress { padding: 14px; }
 }
+
+/* La práctica opcional queda separada de las respuestas de la jornada. */
+.plan-import-notice, .optional-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+}
+.plan-import-notice {
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  border: 1px solid #bddce2;
+  border-radius: 14px;
+  background: #e8f6f7;
+}
+.plan-import-notice p {
+  flex: 1 1 22rem;
+  margin: 0;
+  font-size: .9rem;
+  color: #22485b;
+}
+.optional-practice {
+  margin-top: 16px;
+  padding-block: 18px 6px;
+}
+.optional-top h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 5px;
+}
+.optional-top h2 svg { color: #167778; }
+.optional-top p, .optional-top .row span { font-size: .88rem; }
+.practice-help {
+  color: var(--muted);
+  font-size: .88rem;
+}
+.practice-help summary {
+  padding: 13px 0;
+  line-height: 1.4;
+  font-weight: 600;
+  color: #1c5c74;
+}
+.practice-help ul {
+  margin: 0 0 13px;
+  padding-left: 20px;
+  max-width: 72ch;
+}
+.practice-help li + li { margin-top: .5em; }
+.practice-help strong { color: var(--navy); }
+.optional-practice .practice-help {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 520px) {
+  .optional-top .row { width: 100%; gap: 8px; }
+  .optional-top .btn {
+    flex: 1 1 auto;
+    font-size: .88rem;
+    padding-inline: 9px;
+  }
+}

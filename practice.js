@@ -104,10 +104,92 @@ function elapsed(session, now = Date.now()) {
   const total = session.elapsedMs + running;
   return session.targetMinutes === 0 ? total : Math.min(session.targetMinutes * 60000, total);
 }
+const optionalPractice = {
+  id: 'practica',
+  name: 'Mi práctica',
+  kind: 'general',
+  minimum: 'Elige una sola tarea y da el primer paso.'
+};
+
+function practiceIdInUse(data, day) {
+  const usesId = row => row.id === optionalPractice.id;
+  return data.settings.dailyPlan?.activities.some(usesId) ||
+    data.daily?.days?.[day]?.snapshot.some(usesId);
+}
+
+function practiceHelp(settings) {
+  const minimum = settings.minFocusMinutes ?? 2;
+  const brief = minimum ? 'el bloque breve de ' + minimum + ' min' : 'un bloque sin cuenta regresiva';
+  return `<details class="practice-help">
+    <summary>Cómo usar Mi práctica</summary>
+    <ul>
+      <li><strong>Empezar.</strong> Elige una tarea, como leer o practicar inglés. El contador muestra cuánto tiempo queda en el bloque. No programa una alarma.</li>
+      <li><strong>Versión mínima.</strong> Usa ${brief} que elegiste en Mi plan.</li>
+      <li><strong>Pausar y Reanudar.</strong> Detén el contador y continúa con el tiempo acumulado.</li>
+      <li><strong>Finalizar bloque.</strong> Confirma qué hiciste y durante cuánto tiempo. Al llegar a cero también se pide confirmación. Las casillas del día las marcas tú.</li>
+      <li><strong>Me distraje y vuelvo.</strong> Cuenta una vuelta a la tarea sin penalización. El tiempo sigue su curso.</li>
+      <li><strong>Lo miro después.</strong> Escribe una idea y pulsa <strong>Guardar nota</strong>. La nota queda en la sesión y pasa al registro al confirmar. No programa una alarma ni un recordatorio.</li>
+      <li><strong>Cerrar sin registrar práctica.</strong> Si confirmas el descarte, se pierden el tiempo y las notas de esta sesión. Conservas el módulo y tu historial anterior.</li>
+    </ul>
+  </details>`;
+}
+
+function minimumDialog(ctx, activity) {
+  const minutes = ctx.data.settings.minFocusMinutes ?? 2;
+  const length = minutes === 0 ? 'Sin cuenta regresiva' : 'Bloque de ' + minutes + ' min';
+  const dialog = openDialog(ctx, 'Versión mínima', `
+    <p class="pd-sub">${esc(activity.name)}</p>
+    <p>${esc(activity.minimum)}</p>
+    <p class="field-hint">${length} · Puedes terminar antes.</p>
+    <button class="btn primary" data-begin>Empezar mínimo</button>`);
+  observed(dialog.querySelector('[data-begin]'), 'click', () => start(ctx, activity, 'minimum'), ctx);
+}
+
+function optionalPracticeHTML(ctx) {
+  const record = ctx.data.records[keyFor(ctx.day, optionalPractice.id)];
+  const {settings} = ctx.data;
+  let content;
+  if (practiceIdInUse(ctx.data, ctx.day)) {
+    content = '<p>El plan ya usa esta identidad para una actividad diaria. Puedes consultar tus registros en Progreso.</p>';
+  } else if (record) {
+    content = `<div class="row">
+      <span>${esc(labels[record.status])} · ${fmt(record.minutes)} min</span>
+      <button type="button" class="btn" data-view-practice>Ver registro</button>
+    </div>`;
+  } else {
+    content = `<div class="row">
+      <button type="button" class="btn primary" data-act="start">${icon('play', 16)} Empezar</button>
+      <button type="button" class="btn" data-act="minimum">Versión mínima</button>
+    </div>`;
+  }
+  return `<section class="card optional-practice" data-optional-practice aria-labelledby="optional-title">
+    <div class="optional-top">
+      <div>
+        <h2 id="optional-title">${icon('clock', 20)} Mi práctica</h2>
+        <p>Práctica opcional de concentración${record ? '' : ' · ' + settings.focusMinutes + ' min'}</p>
+      </div>
+      ${content}
+    </div>
+    ${practiceHelp(settings)}
+  </section>`;
+}
+
+function bindOptionalPractice(ctx) {
+  const card = ctx.root.querySelector('[data-optional-practice]');
+  observed(card.querySelector('[data-act="start"]'), 'click', () => start(ctx, optionalPractice, 'full'), ctx);
+  observed(card.querySelector('[data-act="minimum"]'), 'click', () => minimumDialog(ctx, optionalPractice), ctx);
+  observed(card.querySelector('[data-view-practice]'), 'click', () => {
+    showRecord(ctx, ctx.data.records[keyFor(ctx.day, optionalPractice.id)]);
+  }, ctx);
+}
+
 async function start(ctx, activity, mode) {
   const day = ctx.day;
   await ctx.save(data => {
     ensureFree(data);
+    if (activity === optionalPractice && practiceIdInUse(data, day)) {
+      throw new Error('Esta actividad ya forma parte de la lista diaria. Vuelve a Hoy para revisar el plan.');
+    }
     noExisting(data, keyFor(day, activity.id));
     data.session = {
       id: crypto.randomUUID(), day, habitId: activity.id, name: activity.name, kind: activity.kind,
@@ -116,6 +198,10 @@ async function start(ctx, activity, mode) {
     };
   });
   await ctx.refresh();
+  if (activity === optionalPractice) {
+    ctx.root.focus({preventScroll: true});
+    window.scrollTo(0, 0);
+  }
 }
 function confirmation(ctx, activity, session = null) {
   const mode = session?.mode ?? 'full';
@@ -142,7 +228,8 @@ function confirmation(ctx, activity, session = null) {
     if (!session) panel.close();
     chosen = null;
     await ctx.refresh();
-    ctx.flash('Práctica registrada. Tu propuesta está disponible en Recompensas.');
+    const dailyOrOptional = activity.id === optionalPractice.id || dailyEnabled(ctx.data);
+    ctx.flash(dailyOrOptional ? 'Práctica guardada' : 'Práctica registrada. Tu propuesta está disponible en Recompensas.');
   });
 }
 
@@ -304,6 +391,11 @@ export function renderToday(ctx) {
   const { settings, records } = ctx.data;
   const poemInProgress=Object.values(records).find(r=>r.poetry?.state==='open');
   const items = agenda(ctx.data, ctx.day);
+  const generic = settings.plan.some(item => item.id === optionalPractice.id && item.kind === 'general');
+  const planNotice = generic ? `<aside class="plan-import-notice">
+    <p>Tu plan diario aún no está cargado. Puedes seguir usando Mi práctica e importar tu plan en Copias de seguridad.</p>
+    <button type="button" class="btn" data-import-plan>${icon('upload', 16)} Importar mi plan</button>
+  </aside>` : '';
   const tracked = items.filter(i => i.track);
   const pending = tracked.filter(i => !records[keyFor(ctx.day, i.id)]);
   const next = pending.find(a => a.id === chosen) || pending[0];
@@ -315,11 +407,14 @@ export function renderToday(ctx) {
   const beforePlan = ctx.day < settings.startDate ? '<p class="before-plan">' + icon('calendar', 14) + ' Inicio previsto el ' + esc(dayLabel(settings.startDate)) + '. Hoy puedes practicar por anticipado.</p>' : '';
   const iphoneButton=iphoneAccess ? '<button type="button" class="btn iphone-open" data-open-iphone aria-haspopup="dialog">'+icon('globe',17)+' Abrir en mi iPhone</button>' : '';
   ctx.root.innerHTML = '<header class="page-head today-head"><div><h1>Hoy</h1><p class="day-date">' + esc(ctx.dateLabel) + '</p>' + beforePlan + '</div>'+iphoneButton+'</header>' +
+    planNotice +
     (next ? hero(next, settings.focusMinutes) : '<article class="next-practice day-closed"><div class="next-text"><div class="next-kicker"><i></i> PRÁCTICAS DE HOY</div><h2>' + (tracked.length ? 'Jornada registrada' : 'Día libre') + '</h2><p>' + (tracked.length ? 'Puedes consultar cada registro en tu agenda.' : 'Tu plan deja este día libre de bloques de práctica.') + '</p></div></article>') +
+    (generic ? practiceHelp(settings) : '') +
     (next?.kind === 'movement' ? warmupResource(settings) : '') +
-    '<div class="today-grid"><section class="card agenda-card"><div class="section-title"><h2>Agenda de hoy</h2><span class="agenda-count">' + tracked.length + ' prácticas</span></div><div class="agenda-rows">' +
+    '<div class="today-grid"><section class="card agenda-card"><div class="section-title"><h2>Agenda de hoy</h2><span class="agenda-count">' + tracked.length + (tracked.length === 1 ? ' práctica' : ' prácticas') + '</span></div><div class="agenda-rows">' +
     agendaHtml(items, records, next, ctx.day) + '</div></section><div class="today-side"><article class="card today-count"><div class="section-title"><h2>Metas completas</h2>' + icon('flag', 18) + '</div><div class="count-value">' + done + '<small> / ' + tracked.length + '</small></div><progress aria-label="Metas completas hoy" max="' + (tracked.length || 1) + '" value="' + done + '"></progress><p>Prácticas con objetivo completo hoy</p></article>' + tipCard + '</div></div>';
   observed(ctx.root.querySelector('[data-open-iphone]'),'click',()=>openIphoneAccess(ctx),ctx);
+  observed(ctx.root.querySelector('[data-import-plan]'), 'click', () => ctx.go('backup'), ctx);
   if (poemInProgress) {
     const resume=document.createElement('button');
     resume.type='button';resume.className='btn';resume.dataset.resumePoem='';
@@ -330,12 +425,7 @@ export function renderToday(ctx) {
   if (next) {
     const actions = {
       start: () => start(ctx, next, 'full'),
-      minimum: () => {
-        const d = openDialog(ctx, 'Versión mínima', '<p class="pd-sub">' + esc(next.name) + '</p><p>' + esc(next.minimum) + '</p><p class="field-hint">' +
-          (settings.minFocusMinutes === 0 ? 'Sin cuenta regresiva' : 'Bloque de ' + esc(settings.minFocusMinutes ?? 2) + ' min') +
-          ' · Puedes terminar antes.</p><button class="btn primary" data-begin>Empezar mínimo</button>');
-        observed(d.querySelector('[data-begin]'), 'click', () => start(ctx, next, 'minimum'), ctx);
-      },
+      minimum: () => minimumDialog(ctx, next),
       done: () => confirmation(ctx, next),
       miss: () => miss(ctx, next),
       rest: () => recordRest(ctx, ctx.day, next)
@@ -372,6 +462,9 @@ function renderSession(ctx, s) {
     (s.kind === 'movement' ? warmupResource(ctx.data.settings) : '') +
     '<section class="card focus-notes"><h2>Durante el bloque</h2><div><button class="btn quiet" data-return>' + icon('rotate-ccw', 16) + ' Me distraje y vuelvo</button><span class="muted"> Vueltas al foco: <b data-returns>' + s.returns + '</b></span></div>' +
     '<label class="field"><span>Lo miro después</span><textarea rows="2" maxlength="600" data-later>' + esc(s.later) + '</textarea></label><button class="btn quiet" data-save-note>Guardar nota</button></section><button class="btn quiet abandon" data-abandon>Cerrar sin registrar práctica</button>';
+  if (s.habitId === optionalPractice.id) {
+    ctx.root.insertAdjacentHTML('beforeend', practiceHelp(ctx.data.settings));
+  }
   const counter = ctx.root.querySelector('.countdown');
   const note = ctx.root.querySelector('[data-later]');
   let noteBase=s.later;
@@ -543,12 +636,18 @@ export function supportsSavedReward(record) {
   return canEarnReward(record) || (Array.isArray(record?.edits) && record.edits.some(edit=>canEarnReward(edit.before)));
 }
 
+// Las propuestas antiguas guardadas siguen disponibles. El plan diario otorga
+// su recompensa al cerrar, incluso si se practica antes de la fecha inicial.
+function usesDailyReward(data, record) {
+  return dailyEnabled(data) && (record?.habitId === optionalPractice.id || record?.day >= data.settings.startDate);
+}
+
 async function saveReward(ctx, key) {
   await ctx.save(data => {
     ensureFree(data);
     if (data.rewards[key]) return;
     const record = data.records[key];
-    if(dailyEnabled(data)&&record?.day>=data.settings.startDate)throw new Error('El nuevo plan entrega una sola recompensa desde el cierre diario.');
+    if (usesDailyReward(data, record)) throw new Error('El nuevo plan entrega una sola recompensa desde el cierre diario.');
     if (!canEarnReward(record)) throw new Error('Confirma lo practicado antes de guardar una propuesta.');
     const latest = Object.values(data.rewards).sort((a,b) => b.createdAt - a.createdAt)[0];
     const topics=guideFor(data.settings).rewardTopics;
@@ -590,7 +689,7 @@ function startExploration(ctx, key) {
 export function renderRewards(ctx) {
   if (ctx.data.session) return ctx.go('today');
   const rewards = Object.entries(ctx.data.rewards).sort((a,b) => b[1].createdAt - a[1].createdAt);
-  const eligible = Object.entries(ctx.data.records).filter(([k, r]) => canEarnReward(r) && !ctx.data.rewards[k] && (!dailyEnabled(ctx.data)||r.day<ctx.data.settings.startDate)).sort((a,b) => b[1].updatedAt - a[1].updatedAt);
+  const eligible = Object.entries(ctx.data.records).filter(([k, r]) => canEarnReward(r) && !ctx.data.rewards[k] && !usesDailyReward(ctx.data, r)).sort((a,b) => b[1].updatedAt - a[1].updatedAt);
   const usedToday = rewards.some(([,r]) => r.usedDay === ctx.day)||Object.values(ctx.data.daily?.days||{}).some(d=>d.reward?.usedDay===ctx.day);
   const queue = rewards.filter(([,r]) => !r.usedDay || r.usedDay === ctx.day);
   const archived = rewards.filter(([,r]) => r.usedDay && r.usedDay !== ctx.day);
@@ -939,6 +1038,7 @@ function renderDailyToday(ctx) {
     </header>
     <section class="card daily-list" aria-label="Lista del día">${dailyRowsHTML(entry, preview, practice)}</section>
     ${dailyCloseHTML(entry, preview)}
+    ${optionalPracticeHTML(ctx)}
     ${next ? `<article class="next-practice daily-next">
       <div class="next-kicker"><i></i> SIGUIENTE ACCIÓN</div>
       <h2>${esc(next.name)}</h2>
@@ -956,6 +1056,7 @@ function renderDailyToday(ctx) {
   observed(ctx.root.querySelector('[data-open-iphone]'), 'click', () => openIphoneAccess(ctx), ctx);
   observed(ctx.root.querySelector('[data-daily-plan]'), 'click', () => ctx.go('plan'), ctx);
   bindDailyRows(ctx, ctx.root, day, entry);
+  bindOptionalPractice(ctx);
   const oldPoem = Object.values(records).find(record => record.poetry?.state === 'open');
   if (oldPoem) {
     const button = document.createElement('button');
