@@ -1,8 +1,8 @@
 // Cada entrega que cambie la aplicación debe usar una nueva revisión de caché.
-const VERSION='0.3.0';
+const VERSION='0.3.1';
 const PREFIX='neurox-app:'+encodeURIComponent(self.registration.scope)+':';
-const CACHE=PREFIX+VERSION+'-r2';
-const FILES=['./','./index.html','./styles.css','./arranque.js','./main.js','./shared.js','./store.js','./plan.js','./plan.css','./practice.js','./practice.css','./voices.js','./voices.css','./backup.js','./daily.js','./poetry.js','./record-edit.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./plantilla.js' ,'./apple-touch-icon.png'];
+const CACHE=PREFIX+VERSION+'-r1';
+const FILES=['./','./index.html','./styles.css','./arranque.js','./main.js','./shared.js','./store.js','./plan.js','./plan.css','./practice.js','./practice.css','./voices.js','./voices.css','./backup.js','./daily.js','./poetry.js','./record-edit.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./plantilla.js' ,'./apple-touch-icon.png','./apple-touch-icon-r1.png'];
 const allowed=new Set(FILES.map(f=>new URL(f,self.registration.scope).href));
 self.addEventListener('install',e=>{
   e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(f=>new Request(f,{cache:'reload'})))));

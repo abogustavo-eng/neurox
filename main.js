@@ -1,6 +1,7 @@
 import {language} from './plantilla.js';
 import {read,change,getBlob} from './store.js';
 import {renderToday,renderProgress,renderRewards} from './practice.js';
+import {getDay} from './daily.js';
 import {renderPlan} from './plan.js';
 import {renderVoices,stopAudio} from './voices.js';
 import {renderBackup} from './backup.js';
@@ -131,6 +132,18 @@ async function refresh({preserveDraft=false}={}) {
     if(moved){closeMenu();window.scrollTo(0,0);root.focus({preventScroll:true});}
   } catch(e){if(seq===sequence) failure(e);}
 }
+// El mismo bloque puede agrupar varias tareas con hora compartida.
+function remindersAt(data, day, minute) {
+  if (data.settings.dailyPlan) {
+    const {snapshot, answers} = getDay(data, day);
+    return snapshot.filter(item => item.scheduled && !item.cue && item.start === minute
+      && (!answers[item.id] || answers[item.id].status === 'pending'));
+  }
+  const slot = data.settings.plan.find(item => item.track && item.days.includes(weekDay(day))
+    && item.start === minute && !data.records[day + '|' + item.id]);
+  return slot ? [slot] : [];
+}
+
 let lastReminder='';
 function reconcileDay() {
   if (!ctx.data || ctx.data.session || document.visibilityState!=='visible') return;
@@ -141,10 +154,12 @@ function reconcileDay() {
   }
   if (route!=='today' || !s.panelReminders || day<s.startDate || root.querySelector('dialog[open]')) return;
   const minute=new Intl.DateTimeFormat('en-GB',{timeZone:s.zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);
-  const slot=s.plan.find(item=>item.track && item.days.includes(weekDay(day)) && item.start===minute && !ctx.data.records[day+'|'+item.id]);
-  if (slot && lastReminder!==day+'|'+minute+'|'+slot.id) {
-    lastReminder=day+'|'+minute+'|'+slot.id;
-    flash('Aviso con Hoy abierto · '+minute+' · '+slot.name);
+  const key=day+'|'+minute;
+  if (lastReminder===key) return;
+  const due=remindersAt(ctx.data,day,minute);
+  if (due.length) {
+    lastReminder=key;
+    flash('Aviso con Hoy abierto · '+minute+' · '+due.map(item=>item.name).join(' · '));
   }
 }
 window.addEventListener('hashchange',refresh);

@@ -10,6 +10,7 @@ function applyPersonal(value){
  const update=template.personalUpdate;
  if(!update||!update.id||value.daily.migrations[update.id])return false;
  const patch=typeof update.buildSettings==='function'?update.buildSettings(structuredClone(value.settings)):update.settings;
+ if(patch===null)return false;
  if(!patch||typeof patch!=='object'||Array.isArray(patch))throw Error('La actualización privada del plan no es válida.');
  value.settings={...value.settings,...structuredClone(patch)};
  if(update.sequence)value.sequence=structuredClone(update.sequence);

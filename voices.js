@@ -340,7 +340,7 @@ export function renderVoices(ctx) {
     <div class="voices-layout"><section class="card voice-library">
       <div class="voice-section-title"><h2>Biblioteca de voces</h2><span class="voice-meta">${sizeLabel(used)} en audio</span></div>
       <p>Carga una grabación tuya. El archivo se guarda en este navegador. Límite de 20 MiB por audio.</p>
-      <div class="voice-actions"><button type="button" class="btn primary" id="voice-import">Importar audio</button><button type="button" class="btn quiet" id="voice-stop">Detener audio</button></div><p class="voice-meta">Detiene la reproducción de esta app. Los avisos que ejecute Atajos se controlan en el teléfono.</p>
+      <div class="voice-actions"><button type="button" class="btn primary" id="voice-import">Importar audio</button><button type="button" class="btn quiet" id="voice-stop">Detener audio</button></div><p class="voice-meta"><strong>Detener audio</strong> corta la voz de NEUROX. Para una pista de Música, usa <strong>Pausa</strong>. Los siguientes avisos se suspenden en Atajos.</p>
       <input type="file" id="voice-new-file" hidden accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac,.aac,.aiff,.opus">
       <p class="voice-meta" id="voice-process" role="status"></p>
       <div class="voice-list">${voices.length ? voices.map(voiceCard).join('') : '<p class="voice-empty">Todavía no has importado voces.</p>'}</div>
@@ -504,10 +504,29 @@ function nativeCueCard(data,cue) {
     '<div class="sequence-stages"><p>Preparado: '+(status.prepared?'Sí':'Pendiente')+' · Configurado por mí: '+(status.configured?'Sí':'Pendiente')+' · Prueba bloqueado: '+(status.tested?'Sí':'Pendiente')+'</p><div class="voice-actions"><button type="button" class="btn quiet" data-cue-configured'+(!status.prepared?' disabled':'')+'>Registrar configuración en Atajos</button><button type="button" class="btn quiet" data-cue-tested'+(!status.configured?' disabled':'')+'>Registrar prueba en iPhone bloqueado</button><button type="button" class="btn quiet" data-cue-reset>Dejar configuración/prueba pendientes</button></div></div></article>';
 }
 function sequenceCard(data) {
-  const cues=cueList(data);
-  return '<section class="card sequence-card"><h2>Avisos nativos por hora</h2><p>Son automatizaciones independientes en Atajos. La web no programa alarmas ni garantiza sonido con la pantalla bloqueada. Importar o escuchar un audio aquí no acredita su configuración nativa.</p><p class="voice-meta">El plan usa '+esc(data.settings.zone)+'. Los disparos por hora de Atajos usan la hora local del iPhone; deben coincidir. Revisa la configuración al viajar. Cambiar el plan no reprograma el teléfono.</p>'+
-    (cues.length?cues.map(c=>nativeCueCard(data,c)).join(''):'<p class="voice-empty">No hay avisos por hora en este plan. Puedes trasladar una configuración privada mediante Copias de seguridad.</p>')+
-    '<details class="voice-guide"><summary>Configurar y probar en Atajos</summary><ol><li>Guarda cada archivo en Archivos del iPhone y descárgalo antes de usarlo. Crea un atajo distinto que obtenga ese archivo fijo y use Reproducir sonido. No debe abrir selectores ni pedir datos al sonar.</li><li>En el editor actual de Atajos: Editar → Automatización → Hora del día. Usa los días y la hora de cada aviso. En la información del atajo: Privacidad → Permitir ejecución con el dispositivo bloqueado, cuando esté disponible. Revisa también la ejecución automática de sus acciones.</li><li>Ejecuta una vez con el teléfono desbloqueado para conceder permisos. Después prueba cada aviso con una hora temporal y el iPhone físicamente bloqueado, la salida prevista y el volumen multimedia adecuados. Verifica también el silencio final; luego restablece las horas definitivas.</li></ol><p>Algunas versiones muestran Automatización → + y Ejecutar inmediatamente o Solicitar confirmación. Usa las opciones que muestre el teléfono; la guía de la versión actual tiene prioridad. No se ha probado este teléfono desde el Mac. <a href="https://support.apple.com/en-om/guide/shortcuts/apdfbdbd7123/10.0/ios/27" target="_blank" rel="noopener noreferrer">Guía de Apple ↗</a></p><p>Reloj es solo respaldo opcional. Una alarma simultánea puede interferir y requerir detenerla. Su volumen de alarmas es distinto del multimedia; no lo reduzcas para ajustar estas voces.</p></details></section>';
+  const cues = cueList(data);
+  const cards = cues.length
+    ? cues.map(cue => nativeCueCard(data, cue)).join('')
+    : '<p class="voice-empty">Este plan aún no tiene avisos. Puedes importar tu plan desde Copias de seguridad.</p>';
+  return `<section class="card sequence-card">
+    <h2>Avisos nativos por hora</h2>
+    <p>Para que las voces suenen con NEUROX cerrada, programa cada aviso en Atajos con una pista de Música.</p>
+    <p class="voice-meta">El plan usa ${esc(data.settings.zone)}. Atajos sigue la hora local del iPhone. Revisa los horarios al viajar o cambiar el plan.</p>
+    <details class="voice-guide">
+      <summary>Configurar y probar en Atajos</summary>
+      <ol>
+        <li>Abre NEUROX antes de cargar voces. En <strong>Copias de seguridad</strong>, guarda el estado del iPhone. Si necesitas importar el plan, revisa primero las diferencias. El JSON puede reemplazar asociaciones y deja los audios fuera.</li>
+        <li>Copia las voces a <strong>Archivos → En mi iPhone</strong>. Pulsa <strong>Importar audio</strong> una vez por archivo. Para cada aviso elige la voz, guarda la asociación y verifica la duración. Puedes usar una misma voz en varios horarios.</li>
+        <li>Descarga también las pistas en <strong>Música</strong>. La playlist sirve para transferirlas. En Atajos usa <strong>Reproducir música</strong> con <strong>una pista exacta por aviso</strong>. Desactiva la repetición, la mezcla y, si aparece, la reproducción automática (∞). Comprueba que la cola termine con esa pista.</li>
+        <li>En cada atajo elige <strong>Editar → Automatización → Hora del día</strong> y fija los días y la hora. Revisa <strong>Editar → Información → Privacidad</strong> para permitir la ejecución con el dispositivo bloqueado. Si ves <strong>Automatización → +</strong>, programa el horario desde allí. Elige la ejecución inmediata si está disponible.</li>
+        <li>Ejecuta el atajo con el teléfono desbloqueado para conceder permisos. Luego prueba una hora cercana con NEUROX cerrada y el iPhone bloqueado. Escucha hasta el final y comprueba el silencio. En otro ensayo pulsa <strong>Pausa</strong> en la pantalla bloqueada. Comprueba que la voz se corte y el aviso siguiente empiece desde cero.</li>
+      </ol>
+      <p>Restablece las horas del plan. Registra cada configuración y prueba solo después de realizarla. Pausar una pista deja activos los próximos horarios. Para suspender uno, desactiva su automatización o retira el activador horario de ese atajo.</p>
+      <p>Reloj es un respaldo opcional. Una alarma simultánea puede interferir con la voz. Prueba el volumen multimedia por separado.</p>
+      <a href="https://support.apple.com/guide/shortcuts/add-automations-apdfbdbd7123/ios" target="_blank" rel="noopener noreferrer">Guía de Atajos de Apple ↗</a>
+    </details>
+    ${cards}
+  </section>`;
 }
 function bindSequence(ctx,root) {
   const displayedCues=cueList(ctx.data);
@@ -526,7 +545,9 @@ function bindSequence(ctx,root) {
     const play=card.querySelector('[data-cue-play]');
     if(play){listenAsync(ctx,play,'click',()=>listenTo(ctx,status.voice,card.querySelector('.voice-player')));listenAsync(ctx,card.querySelector('[data-cue-check]'),'click',()=>inspectCue(ctx,cue,status.voice));listenAsync(ctx,card.querySelector('[data-cue-download]'),'click',()=>downloadVoice(ctx,status.voice));}
     for(const [selector,stage] of [['[data-cue-configured]','configured'],['[data-cue-tested]','tested']])listenAsync(ctx,card.querySelector(selector),'click',async()=>{
-      const question=stage==='configured'?'¿Ya guardaste este archivo fijo y configuraste este aviso por hora en Atajos, sin preguntas al ejecutarse?':'¿Probaste realmente este aviso con el iPhone físicamente bloqueado y revisaste el final y los silencios?';
+      const question = stage === 'configured'
+        ? '¿Guardaste este horario en Atajos con una sola pista descargada de Música y ejecución automática?'
+        : '¿Verificaste con el iPhone bloqueado el inicio, el final sin otra pista y la pausa de esta voz?';
       if(!confirm(question))return;
       await ctx.save(data=>{const current=latest(data),now=sequenceStatus(data,current);if(!now.prepared||(stage==='tested'&&!now.configured))throw new Error('Falta preparar el archivo o configurar el aviso.');const a=cueAssignment(data,cue.id);data.sequence.assignments[cue.id]={...a,[stage]:{fingerprint:shown,at:Date.now()},...(stage==='configured'?{tested:null}:{})};});
       await saved(ctx,stage==='configured'?'Configuración registrada por ti. Falta la prueba física.':'Prueba física registrada por ti para este aviso.');
