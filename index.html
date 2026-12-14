@@ -11,10 +11,10 @@
   <link rel="icon" href="./icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" type="image/png" href="./apple-touch-icon-r1.png">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="stylesheet" href="./styles.css?version=0.3.2">
-  <link rel="stylesheet" href="./practice.css?version=0.3.2">
-  <link rel="stylesheet" href="./plan.css?version=0.3.2">
-  <link rel="stylesheet" href="./voices.css?version=0.3.2">
+  <link rel="stylesheet" href="./styles.css?version=0.3.3">
+  <link rel="stylesheet" href="./practice.css?version=0.3.3">
+  <link rel="stylesheet" href="./plan.css?version=0.3.3">
+  <link rel="stylesheet" href="./voices.css?version=0.3.3">
 </head>
 <body>
   <a class="skip" href="#content">Saltar al contenido</a>
@@ -28,11 +28,13 @@
     </aside>
     <div class="workspace">
       <header class="topbar"><div class="crumb">Mi espacio <span aria-hidden="true">/</span> <b id="crumb">Hoy</b> <small id="build-version"></small></div><div class="profile"><span id="zone"></span><span class="avatar" id="avatar"></span></div></header>
+      <aside id="practice-banner" hidden aria-label="Práctica pendiente"></aside>
+      <input id="daily-plan-file" type="file" accept=".json,application/json" hidden aria-label="Seleccionar mi plan diario">
       <main id="content" tabindex="-1" aria-busy="true"><p>Abriendo tu cuaderno…</p></main>
     </div>
   </div>
   <div id="notice" role="status" aria-live="polite"></div>
   <noscript>Activa JavaScript para abrir NEUROX.</noscript>
-  <script type="module" src="./arranque.js?version=0.3.2"></script>
+  <script type="module" src="./arranque.js?version=0.3.3"></script>
 </body>
 </html>

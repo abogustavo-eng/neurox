@@ -1,5 +1,5 @@
 // Cada entrega que cambie la aplicación debe usar una nueva revisión de caché.
-const VERSION='0.3.2';
+const VERSION='0.3.3';
 const PREFIX='neurox-app:'+encodeURIComponent(self.registration.scope)+':';
 const CACHE=PREFIX+VERSION+'-r1';
 const FILES=['./','./index.html','./styles.css','./arranque.js','./main.js','./shared.js','./store.js','./plan.js','./plan.css','./practice.js','./practice.css','./voices.js','./voices.css','./backup.js','./daily.js','./poetry.js','./record-edit.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./plantilla.js' ,'./apple-touch-icon.png','./apple-touch-icon-r1.png'];
@@ -17,6 +17,7 @@ self.addEventListener('activate',e=>{
   })());
 });
 self.addEventListener('message',e=>{
+  if(e.data?.type==='neurox-version'){e.ports[0]?.postMessage({version:VERSION});return;}
   if (e.data?.type!=='neurox-activate-alone' || e.data.version!==VERSION || !e.source?.id) return;
   e.waitUntil((async()=>{
     const windows=await self.clients.matchAll({type:'window',includeUncontrolled:true});

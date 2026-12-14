@@ -360,3 +360,24 @@
     padding-inline: 9px;
   }
 }
+
+.daily-head h1 { text-transform:uppercase; font-weight:730; letter-spacing:-.04em; }
+.daily-head .day-date { color:var(--navy); font-weight:550; }
+.routine-start { display:flex; align-items:center; gap:7px; margin:6px 0 0; font-variant-numeric:tabular-nums; }
+.routine-start::before { content:""; width:7px; height:7px; background:#398988; border-radius:50%; }
+.plan-import-notice,.plan-loader { padding:20px; border:1px solid #b9d9e3; background:#e9f6f8; border-radius:16px; margin-bottom:20px; }
+.plan-import-notice p,.plan-loader p { color:#244961; max-width:53ch; }
+.daily-progress .section-title span { font-size:1.05rem; font-weight:700; white-space:nowrap; }
+.daily-progress progress,.daily-close progress { accent-color:#137879; }
+.practice-summary { margin:28px 0 18px; }
+.practice-summary>h2 { font-size:1.55rem; margin-bottom:6px; }
+.daily-history>summary,.reward-card>summary { cursor:pointer; font-weight:650; color:var(--navy); }
+.daily-history[open]>summary,.reward-card[open]>summary { margin-bottom:16px; }
+.history-card { margin-top:16px; }
+.daily-rewards .btn { margin-top:6px; }
+@media(max-width:560px) {
+  .daily-head:has(.iphone-open) { flex-direction:column; }
+  .daily-head .day-date { font-size:.95rem; }
+  .daily-progress .section-title { align-items:baseline; }
+  .plan-import-notice .btn { width:100%; }
+}

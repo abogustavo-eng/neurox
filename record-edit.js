@@ -187,7 +187,7 @@ export function openRecord(ctx,record,labels,openDialog,validRecord) {
           const button=ev.currentTarget;button.disabled=true;
           try {
             await ctx.save(data=>{
-              if(data.session) throw new Error('Termina la sesión abierta antes de corregir el registro.');
+              if(data.session?.day===record.day && data.session.habitId===record.habitId) throw new Error('Esta misma práctica está abierta. Puedes corregir las demás.');
               const key=record.day+'|'+record.habitId,live=data.records[key];
               if(JSON.stringify(live)!==original) throw new Error('Este registro cambió en otra pestaña. Cierra el detalle y revisa los datos actuales.');
               const {edits=[],...before}=live;

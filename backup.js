@@ -1,8 +1,8 @@
 import {esc,icon,VERSION} from './shared.js';
 import {validateSettings,addNewSettings,guideFor} from './plan.js';
 import {validatePracticeData,supportsSavedReward} from './practice.js';
-import {read,readBeforeMigration} from './store.js';
-import {initialDaily,validateDailyData} from './daily.js';
+import {read,readBeforeMigration,readBeforePlan} from './store.js';
+import {initialDaily,validateDailyData,hasDailyPlan,validCivilDate,planFields,applyPlanFields,recoverDailyPlan} from './daily.js';
 import {initialSequence,validSequence} from './voices.js';
 
 const oldSettings=new WeakMap(),legacyCopies=new WeakSet();
@@ -22,14 +22,35 @@ function payload(d) {
 export function exportData(data) {
   return {format:'NEUROX',schema:3,version:VERSION,exportedAt:new Date().toISOString(),data:payload(data)};
 }
-export function parseBackup(text) {
+function readEnvelope(text) {
   const obj=JSON.parse(text,(k,v)=>{
     if (['__proto__','constructor','prototype'].includes(k)) throw new Error('La copia contiene una clave incompatible.');
     return v;
   });
   if (!plain(obj) || obj.format!=='NEUROX' || ![1,2,3].includes(obj.schema) || !plain(obj.data))
     throw new Error('Esta versión admite copias JSON de NEUROX con esquema 1, 2 o 3.');
-  const d=obj.data;
+  return obj;
+}
+// Este selector solo toma la rutina. Permite usar planes privados antiguos
+// aunque su inventario de avisos o su historial ya no se use aquí.
+export function parseDailyPlan(text){
+ const {settings}=readEnvelope(text).data;
+ if(!plain(settings)||!validCivilDate(settings.startDate)||!Array.isArray(settings.stageStarts)||typeof settings.zone!=='string')
+   throw Error('Faltan las fechas o la zona horaria de tu plan diario.');
+ return planFields(settings);
+}
+export function applyDailyPlan(data,parsed,now=Date.now()){
+ applyPlanFields(data,parsed,now);
+ const rows=data.settings.dailyPlan.activities;
+ const count=day=>rows.filter(row=>row.days.includes(day)).length;
+ const same=days=>days.every(day=>count(day)===count(days[0]));
+ if(same([1,2,3])&&same([4,5,6,0]))
+   return 'Plan aplicado: '+count(1)+' actividades de lunes a miércoles y '+count(4)+' de jueves a domingo';
+ return 'Plan aplicado. Ya puedes consultar las actividades de hoy.';
+}
+
+export function parseBackup(text) {
+  const obj=readEnvelope(text),d=obj.data;
   if(obj.schema<3)legacyCopies.add(d);
   if (obj.schema===1 && plain(d.settings)) {
     oldSettings.set(d,d.settings);
@@ -94,6 +115,19 @@ function prepareMerge(data,incoming,preferCopy,deferUsed,rows) {
     }else if(row.key==='dailyMigrations')result.daily.migrations={...result.daily.migrations,...incoming.daily.migrations};
     else if (row.table) result[row.table][row.key]=incoming[row.table][row.key];
     else result[row.key]=row.key==='settings'?settingsToImport(incoming,local):incoming[row.key];
+  }
+  // Conservar preferencias locales no debe bloquear una rutina ausente,
+  // ni confundir los marcadores de una copia anterior con una rutina válida.
+  if(!hasDailyPlan(result.settings)&&hasDailyPlan(incoming.settings)){
+    if(recoverDailyPlan(result,[incoming]))
+      notes.push('Se añadirá el plan diario que falta en este dispositivo. Se conservan los avisos locales.');
+    else errors.push('No se pudo validar el plan diario de la copia. Usa «Aplicar mi plan diario».');
+  }
+  if(!hasDailyPlan(result.settings)&&!own(local.daily.migrations,'prompt06'))
+    delete result.daily.migrations.prompt06;
+  if(local.session&&result.session!==local.session){
+    result.session=local.session;
+    notes.push('Tu sesión abierta en este dispositivo se conservará íntegra.');
   }
   const sessionKey=s=>s && s.day+'|'+s.habitId;
   if (result.session && result.records[sessionKey(result.session)] && result.session!==local.session) {
@@ -162,6 +196,10 @@ function download(data,day,name='NEUROX-respaldo-',previous=false) {
 export function renderBackup(ctx) {
   const root=ctx.root;
   root.innerHTML=`<header class="page-head"><div class="eyebrow">Biblioteca personal</div><h1>Copias de seguridad</h1><p>Traslada tu plan y tus registros entre navegadores y dispositivos.</p></header>
+    <section class="card"><h2>Solo mi plan diario</h2>
+    <p>Elige tu archivo JSON para aplicar la rutina, las fechas, la zona horaria y los objetivos. Se conservan tus respuestas, tus prácticas, la sesión abierta y tus voces.</p>
+    <button type="button" class="btn primary" data-apply-plan>Aplicar mi plan diario</button>
+    <button type="button" class="btn quiet" id="export-before-plan">Descargar copia anterior al plan</button></section>
     <div class="grid2"><section class="card"><div class="tile-icon">${icon('download')}</div><h2>Exportar mis datos</h2>
     <p>El archivo JSON incluye prácticas y correcciones, poemas editados, retos, preferencias, sesión, cierres diarios, asociaciones de avisos, recompensas y revisiones. Guárdalo en un lugar privado.</p>
     <button class="btn primary" id="export-data">Descargar copia JSON</button><button class="btn quiet" id="export-before">Descargar copia anterior a actualización</button></section>
@@ -172,12 +210,20 @@ export function renderBackup(ctx) {
     <p>El ZIP contiene el programa. Tus datos viven en IndexedDB, asociados al navegador, su perfil y la dirección con su puerto. Borrar los datos del sitio o usar navegación privada puede hacer que los pierdas.</p></section>`;
   root.querySelector('#export-data').onclick=async()=>{try{download(await read(),ctx.day);}catch(e){ctx.flash(e.message);}};
   root.querySelector('#export-before').onclick=async()=>{try{const previous=await readBeforeMigration();if(!previous)throw Error('No hay una copia previa de migración en este dispositivo.');download(previous,ctx.day,'NEUROX-antes-actualizacion-',true);}catch(e){ctx.flash(e.message);}};
+  root.querySelector('#export-before-plan').onclick=async()=>{
+    try{
+      const previous=await readBeforePlan();
+      if(!previous)throw Error('Todavía no hay una copia previa a la aplicación del plan en este dispositivo.');
+      download(previous,ctx.day,'NEUROX-antes-del-plan-');
+    }catch(e){ctx.flash(e.message);}
+  };
   const panel=root.querySelector('#import-preview');
   let selection=0;
   root.querySelector('#import-data').onchange=async e=>{
     const chosen=++selection;
     const file=e.target.files[0];e.target.value='';panel.replaceChildren();
-    if (!file) return;
+    if (!file){ctx.importBusy?.(false);return;}
+    ctx.importBusy?.(true);
     try {
       if (file.size>64*1024*1024) throw new Error('La copia supera el límite de lectura de 64 MiB.');
       const incoming=parseBackup(await file.text());
@@ -218,5 +264,6 @@ export function renderBackup(ctx) {
         }catch(err){btn.disabled=false;ctx.flash(err.message);}
       };
     } catch(err) {if (selection===chosen) panel.textContent='No se importó el archivo. '+err.message;}
+    finally{if(selection===chosen)ctx.importBusy?.(false);}
   };
 }

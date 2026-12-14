@@ -1,4 +1,5 @@
 import {todayKey,weekDay,dayShift} from './shared.js';
+import {guideFor,validateDailyPlan,validateSettings} from './plan.js';
 import {defaultPoetry} from './poetry.js';
 
 const clone=x=>structuredClone(x);
@@ -16,9 +17,85 @@ function allowed(data,day,now=Date.now()){
  if(day>todayKey(data.settings.zone,new Date(instant(now))))throw Error('No puedes acreditar actividades ni cierres de fechas futuras.');
  if(day<data.settings.startDate)throw Error('La fecha es anterior al inicio del programa.');
 }
+// Una migración previa puede haber quedado registrada sin importar la agenda.
+// Solo una configuración válida permite preparar una jornada nueva.
+export function hasDailyPlan(settings){
+ const config=settings?.dailyPlan;
+ return Boolean(config && validateDailyPlan(config) && config.activities.length &&
+   config.activities.every(row=>!['__proto__','prototype','constructor'].includes(row.id)));
+}
+
+function pick(source,keys){
+ return Object.fromEntries(keys.filter(k=>own(source,k)).map(k=>[k,clone(source[k])]));
+}
+const clockKeys=['start','end','cue'];
+const activityKeys=['id','name','days',...clockKeys,'period','kind','minimum','target','plannedMode','physical','sharedBlock','sets','repetitions'];
+
+// Proyección explícita: ninguna copia del plan puede agregar avisos, audios,
+// datos del temporizador, respuestas o asociaciones de otro dispositivo.
+export function planFields(source){
+ if(!hasDailyPlan(source))throw Error('El archivo no contiene una lista diaria válida. Elige una copia de NEUROX con tu rutina.');
+ const {dailyPlan:config}=source;
+ const fields=pick(source,['zone','startDate','stageStarts','warmupMinutes']);
+ if(source.guide?.goals!=null)fields.guide={goals:clone(source.guide.goals)};
+ const dailyPlan={
+  version:config.version,
+  challenge:pick(config.challenge,['startDate','endDate']),
+  activities:config.activities.map(item=>{
+   const row=pick(item,activityKeys);
+   if(item.dayTimes)row.dayTimes=Object.fromEntries(Object.entries(item.dayTimes).map(([key,time])=>[key,pick(time,clockKeys)]));
+   return row;
+  })
+ };
+ if(config.preparations)dailyPlan.preparations=config.preparations.map(row=>pick(row,['id','name','days',...clockKeys]));
+ return {...fields,dailyPlan};
+}
+
+function withPlan(settings,source){
+ const fields=planFields(source);
+ if(fields.guide)fields.guide={...guideFor(settings),...fields.guide};
+ const next={...settings,...fields};
+ if(!validateSettings(next))throw Error('Revisa las fechas, los horarios, la zona y los objetivos del plan. Tus datos se conservan.');
+ return next;
+}
+
+export function applyPlanFields(data,source,now=Date.now()){
+ const settings=withPlan(data.settings,source);
+ const next={settings,daily:clone(data.daily||initialDaily())};
+ prepareToday(next,now);
+ data.settings=settings;
+ data.daily=next.daily;
+}
+
+export function recoverDailyPlan(data,candidates=[],now=Date.now()){
+ if(hasDailyPlan(data.settings))return false;
+ for(const candidate of candidates){
+  const source=candidate?.settings??candidate?.data?.settings;
+  if(!hasDailyPlan(source))continue;
+  try{applyPlanFields(data,source,now);return true;}
+  catch{ /* Una copia incompatible no impide revisar la siguiente. */ }
+ }
+ return false;
+}
+
+// La preparación comienza un minuto antes del bloque inicial compartido
+// en días con actividad física. No mueve las actividades ni las alarmas.
+export function routineStart(settings,day){
+ if(!hasDailyPlan(settings)||!validCivilDate(day))return '';
+ const n=weekDay(day);
+ const am=settings.dailyPlan.activities.filter(row=>row.period==='morning'&&row.days.includes(n));
+ const starts=am.map(row=>row.dayTimes?.[n]?.start??row.start).filter(Boolean).sort();
+ if(!starts.length)return '';
+ const first=starts[0];
+ const shared=am.some(row=>row.sharedBlock&&(row.dayTimes?.[n]?.start??row.start)===first);
+ if(!shared||!am.some(row=>row.physical)||first==='00:00')return first;
+ const [h,m]=first.split(':').map(Number),minutes=h*60+m-1;
+ return [Math.floor(minutes/60),minutes%60].map(x=>String(x).padStart(2,'0')).join(':');
+}
+
 function rows(data,day){
- const config=data.settings.dailyPlan;if(!config||!Array.isArray(config.activities))return [];
- return config.activities.map(row=>{const item={...clone(row),...(clone(row.dayTimes?.[weekDay(day)]||{}))};delete item.dayTimes;
+ const config=data.settings.dailyPlan;if(!hasDailyPlan(data.settings))return [];
+ return config.activities.map(row=>{const item={...clone(row),...pick(row.dayTimes?.[weekDay(day)]||{},clockKeys)};delete item.dayTimes;
   return {...item,scheduled:day>=data.settings.startDate&&item.days.includes(weekDay(day)),criterion:item.plannedMode==='minimum'?item.minimum:(item.target||item.minimum),plannedMode:item.plannedMode==='minimum'?'minimum':'full'};
  });
 }
@@ -29,7 +106,42 @@ function evaluate(day){
  return counts;
 }
 export function getDay(data,day){const value=data.daily?.days?.[day]||fresh(data,day,Date.now());return {...clone(value),evaluation:evaluate(value)};}
-function ensure(data,day,now){allowed(data,day,now);const d=state(data);return d.days[day]??(d.days[day]=fresh(data,day,now));}
+function repairable(day){
+ return day?.snapshot?.length===0 && obj(day.answers) && !Object.keys(day.answers).length &&
+   day.edits?.length===0 && !day.poetry && !day.reward && day.closedAt==null &&
+   ['open','empty'].includes(day.status);
+}
+function repairSnapshot(data,day,now){
+ const replacement=fresh(data,day.day,now);
+ Object.assign(day,{snapshot:replacement.snapshot,zone:replacement.zone,agendaVersion:replacement.agendaVersion,status:'open',updatedAt:replacement.updatedAt});
+}
+function ensure(data,day,now){
+ allowed(data,day,now);
+ const d=state(data),existing=d.days[day];
+ if(existing){
+  if(repairable(existing)&&hasDailyPlan(data.settings))repairSnapshot(data,existing,now);
+  return existing;
+ }
+ if(!hasDailyPlan(data.settings))throw Error('Aplica tu plan diario antes de comenzar la jornada.');
+ return d.days[day]=fresh(data,day,now);
+}
+export function prepareToday(data,now=Date.now()){
+ if(!hasDailyPlan(data.settings))return false;
+ const day=todayKey(data.settings.zone,new Date(instant(now)));
+ if(day<data.settings.startDate)return false;
+ let changed=false;
+ // Reponer únicamente instantáneas vacías de la época del plan, sin crear
+ // fechas históricas inexistentes ni recalcular jornadas con respuestas.
+ for(const [key,previous] of Object.entries(data.daily?.days||{})){
+  if(key>=data.settings.startDate&&key<=day&&repairable(previous)){
+   repairSnapshot(data,previous,now);
+   changed=true;
+  }
+ }
+ if(!data.daily?.days?.[day]){ensure(data,day,now);changed=true;}
+ return changed;
+}
+
 export function snapshotDay(data,day,now=Date.now()){ensure(data,day,now);return getDay(data,day);}
 export const daySnapshot=snapshotDay;
 function choosePoem(data){
@@ -71,10 +183,15 @@ export function answerDay(data,day,id,status,opts={}){
  const answer={status,mode,note:opts.note||'',at:instant(now),minimumAlternative:mode==='minimum'&&row.plannedMode!=='minimum'};
  const old=value.answers[id]||null;if(old&&JSON.stringify({...old,at:0})===JSON.stringify({...answer,at:0}))return getDay(data,day);
  value.edits.push({at:instant(now),activityId:id,before:clone(old),after:clone(answer),previousResult:value.status});value.answers[id]=answer;value.updatedAt=instant(now);
- if(value.closedAt!==null||value.status!=='open'||value.reward||value.poetry)reconcile(data,value,now);
+ // Un pendiente reabre el día. Volver a contestarlo requiere otro cierre explícito.
+ if(value.closedAt!=null&&value.status!=='open')reconcile(data,value,now);
  return getDay(data,day);
 }
-export function closeDay(data,day,now=Date.now()){const value=ensure(data,day,now);reconcile(data,value,now);return getDay(data,day);}
+export function closeDay(data,day,now=Date.now()){
+ const value=ensure(data,day,now);
+ if(value.status==='open'&&!evaluate(value).pending)reconcile(data,value,now);
+ return getDay(data,day);
+}
 export function updateDailyPoetry(data,day,values={}){
  const now=values.now??Date.now(),value=ensure(data,day,now),p=value.poetry;if(!p)throw Error('No hay un reto diario iniciado.');
  if(p.state==='done')return getDay(data,day);
@@ -87,7 +204,7 @@ export function pauseDailyPoetry(data,day,now=Date.now()){const value=ensure(dat
 export function completeDailyPoetry(data,day,opts={}){
  const now=opts.now??Date.now(),value=ensure(data,day,now);if(!value.poetry)throw Error('Primero cierra las respuestas del día.');
  if(value.poetry.state==='done')return getDay(data,day);
- if(evaluate(value).pending)throw Error('Completa las respuestas pendientes antes de cerrar la recuperación.');
+ if(value.status!=='recovery-pending'||evaluate(value).pending)throw Error('Completa las respuestas y cierra el día antes de terminar la recuperación.');
  if(opts.minutes!==undefined&&(!Number.isFinite(Number(opts.minutes))||Number(opts.minutes)<=0||Number(opts.minutes)>1440))throw Error('Indica los minutos reales, mayores que cero.');
  updateDailyPoetry(data,day,{...opts,now});value.poetry.actualMinutes=opts.minutes===undefined?null:Number(opts.minutes);value.poetry.state='done';value.poetry.completedAt=instant(now);value.poetry.updatedAt=instant(now);reconcile(data,value,now);return getDay(data,day);
 }
@@ -103,7 +220,15 @@ export function summary(data,today=todayKey(data.settings.zone)){
  const c=data.settings.dailyPlan?.challenge;if(!c||!validCivilDate(c.startDate)||!validCivilDate(c.endDate))return {total:0,complete:0,recovered:0,adapted:0,withoutClosure:0,future:0,percent:0,startDate:null,endDate:null};
  const days=[];let cursor=c.startDate;while(cursor<=c.endDate&&days.length<3661){days.push(cursor);cursor=dayShift(cursor,1);}
  const counts={total:days.length,complete:0,recovered:0,adapted:0,withoutClosure:0,future:0,percent:0,startDate:c.startDate,endDate:c.endDate};
- for(const date of days){if(date>today){counts.future++;continue;}const d=data.daily?.days?.[date];if(d?.closedAt!==null&&['complete','recovered','adapted'].includes(d?.status))counts[d.status]++;else counts.withoutClosure++;}
+ for(const date of days){
+  if(date>today){counts.future++;continue;}
+  const d=data.daily?.days?.[date];
+  if(!stamp(d?.closedAt)){counts.withoutClosure++;continue;}
+  const e=evaluate(d);
+  if(d.status==='complete'&&e.scheduled>0&&e.yes===e.scheduled)counts.complete++;
+  else if(d.status==='recovered'||d.status==='adapted')counts[d.status]++;
+  else counts.withoutClosure++;
+ }
  counts.percent=counts.total?counts.complete/counts.total*100:0;return counts;
 }
 const poemIds=new Set(defaultPoetry().poems.map(p=>p.id));
