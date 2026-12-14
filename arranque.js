@@ -1,5 +1,5 @@
 // Este módulo se solicita con la versión en la URL para atravesar una caché anterior.
-const version='0.3.3';
+const version='0.3.4';
 const workerURL=new URL('./sw.js?version='+version,import.meta.url).href;
 const scope=new URL('./',import.meta.url).href;
 const sw=navigator.serviceWorker;

@@ -1,4 +1,4 @@
-export const VERSION = '0.3.3';
+export const VERSION = '0.3.4';
 export function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
 }

@@ -48,8 +48,9 @@ function observed(element, event, action, ctx) {
 function openDialog(ctx, title, content) {
   const dialog = document.createElement('dialog');
   dialog.className = 'practice-dialog';
-  dialog.setAttribute('aria-labelledby', 'practice-dialog-title');
-  dialog.innerHTML = '<div class="pd-head"><h2 id="practice-dialog-title">' + esc(title) + '</h2><button type="button" class="pd-close" aria-label="Cerrar">×</button></div>' + content;
+  const heading = 'practice-dialog-' + crypto.randomUUID();
+  dialog.setAttribute('aria-labelledby', heading);
+  dialog.innerHTML = '<div class="pd-head"><h2 id="' + heading + '">' + esc(title) + '</h2><button type="button" class="pd-close" aria-label="Cerrar">×</button></div>' + content;
   ctx.root.append(dialog);
   dialog.querySelector('.pd-close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
@@ -145,30 +146,33 @@ function minimumDialog(ctx, activity) {
   observed(dialog.querySelector('[data-begin]'), 'click', () => start(ctx, activity, 'minimum'), ctx);
 }
 
-function optionalPracticeHTML(ctx) {
+function optionalPracticeHTML(ctx, standalone = false) {
   const record = ctx.data.records[keyFor(ctx.day, optionalPractice.id)];
   const {settings} = ctx.data;
   let content;
   if (ctx.data.session) {
     content = '<button type="button" class="btn" data-go="session">Continuar mi práctica</button>';
-  } else if (practiceIdInUse(ctx.data, ctx.day)) {
-    content = '<p>El plan ya usa esta identidad para una actividad diaria. Puedes consultar tus registros en Progreso.</p>';
   } else if (record) {
     content = `<div class="row">
       <span>${esc(labels[record.status])} · ${fmt(record.minutes)} min</span>
       <button type="button" class="btn" data-view-practice>Ver registro</button>
     </div>`;
+  } else if (practiceIdInUse(ctx.data, ctx.day)) {
+    content = '<p>Esta práctica forma parte de tu lista de hoy. Puedes revisar tus registros en Progreso.</p>';
   } else {
     content = `<div class="row">
       <button type="button" class="btn primary" data-act="start">${icon('play', 16)} Empezar</button>
       <button type="button" class="btn" data-act="minimum">Versión mínima</button>
     </div>`;
   }
+  const title = standalone ? (record ? 'Registro de hoy' : 'Temporizador') : 'Mi práctica';
+  const subtitle = standalone && !record ? 'Elige una tarea y dedica ' + settings.focusMinutes + ' min a practicar con atención.' :
+    'Práctica opcional de concentración' + (record ? '' : ' · ' + settings.focusMinutes + ' min');
   return `<section class="card optional-practice" data-optional-practice aria-labelledby="optional-title">
     <div class="optional-top">
       <div>
-        <h2 id="optional-title">${icon('clock', 20)} Mi práctica</h2>
-        <p>Práctica opcional de concentración${record ? '' : ' · ' + settings.focusMinutes + ' min'}</p>
+        <h2 id="optional-title">${icon('clock', 20)} ${title}</h2>
+        <p>${esc(subtitle)}</p>
       </div>
       ${content}
     </div>
@@ -517,7 +521,31 @@ export function renderToday(ctx) {
 
 export function renderSession(ctx, s = ctx.data.session) {
   clearInterval(timerInterval);
-  if (!s) return ctx.go('today', true);
+  if (!s) {
+    const previous = Object.values(ctx.data.records)
+      .filter(r => r.habitId === optionalPractice.id && r.day < ctx.day)
+      .sort((a,b) => b.day.localeCompare(a.day));
+    ctx.root.innerHTML = `
+      <header class="page-head practice-head">
+        <div><h1>Mi práctica</h1><p class="day-date">${esc(ctx.dateLabel)}</p></div>
+        <button type="button" class="btn" data-go="today">Volver a Hoy</button>
+      </header>
+      ${optionalPracticeHTML(ctx, true)}
+      <section class="card practice-past">
+        <div class="section-title"><h2>Mis prácticas anteriores</h2>
+          <button class="btn quiet" type="button" data-go="progress">Ver progreso ${icon('chevron-right',16)}</button>
+        </div>
+        ${previous.length ? historyList(previous.slice(0, 5)) :
+          '<p>Los bloques que confirmes se guardarán con la fecha en que empezaste.</p>'}
+      </section>`;
+    bindOptionalPractice(ctx);
+    const history = ctx.root.querySelector('.practice-past');
+    observed(history, 'click', e => {
+      const button=e.target.closest('[data-record]');
+      if (button) showRecord(ctx, ctx.data.records[button.dataset.record]);
+    },ctx);
+    return;
+  }
   const activity = { id: s.habitId, name: s.name, kind: s.kind };
   const free = s.targetMinutes === 0;
   const isDone = s.finishing || (!free && elapsed(s) >= s.targetMinutes * 60000);
@@ -659,6 +687,14 @@ function summarize(records,startDay,endDay) {
   }
   return { counts, minutes, pages, days: days.size, internalReturns, poetryMinutes, sessions, notes };
 }
+function historyList(list) {
+  return list.map(r => {
+    const poem=r.poetry?.state==='done', kind=poem?'english':r.kind;
+    const duration=fmt(r.minutes)+(poem?' min de inglés oral':' min');
+    return '<button class="history-line" type="button" data-record="'+esc(keyFor(r.day,r.habitId))+'"><span class="agenda-icon ai-'+esc(kind)+'">'+
+      activityIcon({kind},17)+'</span><span><strong>'+esc(r.name)+'</strong><small>'+esc(dayLabel(r.day))+' · '+esc(duration)+'</small></span><em>'+labels[r.status]+'</em></button>';
+  }).join('');
+}
 export function renderProgress(ctx) {
   const startDay = dayShift(ctx.day, -(progressWindow - 1));
   const rows = Object.values(ctx.data.records).filter(r => r.day >= startDay && r.day <= ctx.day).sort((a, b) => b.day.localeCompare(a.day) || b.updatedAt - a.updatedAt);
@@ -667,12 +703,6 @@ export function renderProgress(ctx) {
   const review = ctx.data.reviews[week];
   const stat = (name, value, symbol) => '<div class="card stat-box"><span class="stat-glyph">' + icon(symbol, 19) + '</span><strong>' + esc(fmt(value)) + '</strong><span>' + esc(name) + '</span></div>';
   const outcomes = Object.entries(labels).map(([k, label]) => '<div class="outcome-line"><span class="status-dot status-' + k + '"></span><span>' + label + '</span><b>' + counts[k] + '</b></div>').join('');
-  const historyList = list => list.map(r => {
-    const poem=r.poetry?.state==='done', kind=poem?'english':r.kind;
-    const duration=fmt(r.minutes)+(poem?' min de inglés oral':' min');
-    return '<button class="history-line" type="button" data-record="'+esc(keyFor(r.day,r.habitId))+'"><span class="agenda-icon ai-'+esc(kind)+'">'+
-      activityIcon({kind},17)+'</span><span><strong>'+esc(r.name)+'</strong><small>'+esc(dayLabel(r.day))+' · '+esc(duration)+'</small></span><em>'+labels[r.status]+'</em></button>';
-  }).join('');
   const history = historyList(rows);
   ctx.root.innerHTML = `
     <header class="page-head"><h1>Progreso</h1><p class="day-date">${esc(ctx.dateLabel)}</p></header>
@@ -1046,25 +1076,34 @@ function showDailyDetail(article, open) {
 
 // La actualización reemplaza la lista. Conserva la posición y el foco del control usado.
 async function refreshDailyRows(ctx, root, day, id, status) {
+  const history = root.classList.contains('daily-history-dialog');
+  const fromResult = history && root.dataset.origin === 'today';
+  // Respetar una navegación que haya terminado durante la escritura.
+  if (history ? !root.open : !root.querySelector('[data-day-form]')) return;
   const expanded = new Set([...root.querySelectorAll('[data-daily-details][aria-expanded="true"]')]
     .map(button => button.closest('[data-daily-row]').dataset.dailyRow));
-  const history = root.classList.contains('daily-history-dialog');
-  if (history ? !root.open : !root.querySelector('.daily-list')) return;
   const scrollTop = root.scrollTop;
   await ctx.refresh();
   let list = ctx.root;
-  if (history && ctx.root.querySelector('[data-daily-history]')) {
+  if (history && !fromResult && ctx.root.querySelector('.daily-history')) {
     ctx.root.querySelector('.daily-history').open = true;
     list = openDailyHistory(ctx, day);
+    list.scrollTop = scrollTop;
+  } else if (ctx.day !== day) {
+    return;
+  } else if (ctx.root.querySelector('[data-day-result]')) {
+    focusDayResult(ctx);
+    return;
   }
   for (const article of list.querySelectorAll('[data-daily-row]')) {
     if (expanded.has(article.dataset.dailyRow)) showDailyDetail(article, true);
     if (article.dataset.dailyRow !== id) continue;
     const selected = status === 'yes' || status === 'no';
     const target = article.querySelector(selected ? 'input:checked' : '[data-daily-details]');
-    target?.focus({preventScroll: true});
+    target?.focus({preventScroll:true});
+    if (fromResult) article.scrollIntoView({block:'center'});
   }
-  if (history) list.scrollTop = scrollTop;
+  return list;
 }
 
 // Los cambios de otras actividades son compatibles. Si cambió esta fila en
@@ -1127,7 +1166,7 @@ function correctDailyAnswer(ctx, root, day, row) {
     });
     dialog.close();
     await refreshDailyRows(ctx, root, day, row.id, status);
-    ctx.flash('Corrección guardada.');
+    ctx.flash(status === 'pending' ? 'Actividad pendiente. Cuando respondas, vuelve a cerrar el día.' : 'Corrección guardada.');
   });
 }
 function dailyPoetryDialog(ctx,day){
@@ -1157,7 +1196,8 @@ function dailyPoetryDialog(ctx,day){
     });
     dialog.close();
     await ctx.refresh();
-    ctx.flash('Poesía pausada. Puedes continuar desde Recompensas.');
+    focusDayResult(ctx);
+    ctx.flash('Poesía pausada. Puedes retomarla desde Hoy o Recompensas.');
   }, ctx);
   bindSubmit(ctx, content, async form => {
     await ctx.save(data => {
@@ -1166,15 +1206,109 @@ function dailyPoetryDialog(ctx,day){
     });
     dialog.close();
     await ctx.refresh();
-    ctx.flash('Día recuperado. Tu recompensa está disponible y los No se conservan.');
+    focusDayResult(ctx);
+    if (!ctx.root.querySelector('[data-day-result]')) ctx.flash('Día recuperado. Tu recompensa está disponible y los No se conservan.');
   });
 }
+const resultTitles = {
+  complete: 'Día completo',
+  'recovery-pending': 'Poesía pendiente',
+  recovered: 'Día recuperado',
+  adapted: 'Día adaptado'
+};
+
+function hasDayResult(entry) {
+  return entry.closedAt != null && Object.hasOwn(resultTitles, entry.status) &&
+    entry.evaluation.scheduled > 0;
+}
+
+function resultAction(entry) {
+  if (!hasDayResult(entry)) return '';
+  if (entry.status === 'recovery-pending') {
+    const label = entry.poetry?.state === 'paused' ? 'Retomar poesía' : 'Leer poesía';
+    return `<button type="button" class="btn primary" data-daily-poetry>${icon('book',17)} ${label}</button>`;
+  }
+  return entry.reward?.eligible ?
+    `<button type="button" class="btn primary" data-daily-reward>${icon('sparkles',17)} Ver recompensa</button>` : '';
+}
+
+function resultMeter(title, count, total, unit, kind) {
+  const pct = new Intl.NumberFormat(language, {maximumFractionDigits:2}).format(100 * count / total);
+  const label = count + ' de ' + total + ' ' + unit;
+  return `<section class="result-meter" data-meter="${kind}">
+    <h3>${title}</h3>
+    <div><span>${label}</span><strong>${pct} %</strong></div>
+    <progress aria-label="${title}" aria-valuetext="${label} · ${pct} %" value="${count}" max="${total}"></progress>
+  </section>`;
+}
+
+function resultAnswers(entry) {
+  const counts = entry.evaluation;
+  const groups = [['yes', 'Sí'], ['no', 'No'], ['rest', 'Descanso necesario']];
+  return `<details class="result-answers">
+    <summary><span>${groups.filter(([key])=>key!=='rest'||counts.rest).map(([key, label])=>
+      `<span class="answer-total" data-answer-total="${key}">${label} <b>${counts[key]}</b></span>`
+    ).join('')}</span><span class="breakdown">Ver actividades ${icon('chevron-right',15)}</span></summary>
+    ${groups.filter(([key])=>counts[key]).map(([key,label])=>
+      `<section><h3>${label}</h3><ul>${entry.snapshot
+        .filter(row=>row.scheduled && entry.answers[row.id]?.status===key)
+        .map(row=>`<li>${esc(row.name)} <small>· ${esc(dailyPeriod(row))}</small></li>`).join('')}</ul></section>`
+    ).join('')}
+  </details>`;
+}
+
+function resultHTML(ctx, entry) {
+  const counts = entry.evaluation;
+  const challenge = Daily.summary(ctx.data, ctx.day);
+  const glyph = {complete:'check', 'recovery-pending':'book', recovered:'sparkles', adapted:'leaf'}[entry.status];
+  const message = {
+    complete: 'Cumpliste todas las actividades previstas.',
+    'recovery-pending': 'Lee una poesía breve para recibir tu recompensa. Tus respuestas se conservan.',
+    recovered: 'Completaste la poesía y recibiste tu recompensa. Se conservan tus respuestas No.',
+    adapted: 'Tu día incluye descanso necesario y tiene recompensa.'
+  }[entry.status];
+  return `<section class="card day-result" data-day-result="${entry.status}" aria-labelledby="result-title" tabindex="-1">
+    <header class="result-head">
+      <span class="result-symbol">${icon(glyph, 24)}</span>
+      <div>
+        <p class="eyebrow">Cierre del <time datetime="${esc(entry.day)}">${esc(dayLabel(entry.day))}</time></p>
+        <h2 id="result-title">${resultTitles[entry.status]}</h2>
+      </div>
+    </header>
+    <p class="result-note">${message}</p>
+    ${resultAnswers(entry)}
+    <div class="result-meters">
+      ${resultMeter('Cumplimiento de este día', counts.yes, counts.scheduled, 'actividades en Sí', 'day')}
+      ${challenge.total ? resultMeter('Avance de mi reto', challenge.complete, challenge.total, 'días completos', 'challenge') : ''}
+    </div>
+    ${challenge.total ? `<p class="result-caption">Solo cuentan los días cerrados con todo en Sí.
+      <span>Recuperados · <b>${challenge.recovered}</b></span>
+      <span>Adaptados · <b>${challenge.adapted}</b></span></p>` : ''}
+    <div class="row result-actions">
+      ${resultAction(entry)}
+      <button type="button" class="btn" data-correct-day>Ver o corregir este día</button>
+    </div>
+  </section>`;
+}
+
+function focusDayResult(ctx) {
+  const result = ctx.root.querySelector('[data-day-result]');
+  if (!result) return;
+  result.focus({preventScroll:true});
+  window.scrollTo(0,0);
+}
+
+function emptyDayHTML() {
+  return '<section class="card empty-day"><h2>Sin actividades evaluables</h2><p>Esta fecha queda sin cierre y no suma un día completo al reto.</p></section>';
+}
+
 function dailyCloseHTML(day, disabled, history = false) {
   const counts = dayEvaluation(day);
+  if (!counts.scheduled) return emptyDayHTML();
+  const closed = hasDayResult(day);
   const missing = day.snapshot.filter(row => counts.missing.includes(row.id));
   const percent = counts.scheduled ? counts.yes * 100 / counts.scheduled : 0;
   const percentText = new Intl.NumberFormat(language, {maximumFractionDigits: 2}).format(percent);
-  const needsPoetry = day.status === 'recovery-pending' && day.poetry?.state !== 'done';
   const title = history ? 'Cumplimiento del día' : 'Cumplimiento de hoy';
   return `<section class="card daily-close">
     <div class="section-title"><h2>${title}</h2><strong data-daily-percent>${percentText} %</strong></div>
@@ -1188,11 +1322,9 @@ function dailyCloseHTML(day, disabled, history = false) {
       <ul>${missing.map(row => `<li>${esc(dailyPeriod(row))} · ${esc(row.name)}</li>`).join('')}</ul>
     </details>` : ''}
     <div class="row">
-      <button type="button" class="btn primary" data-daily-close ${disabled ? 'disabled' : ''}>Cerrar mi día</button>
-      ${needsPoetry ? `<button type="button" class="btn" data-daily-poetry>${day.poetry?.state === 'paused' ? 'Retomar poesía' : 'Leer poesía en inglés'}</button>` : ''}
-      ${day.reward?.eligible ? '<button type="button" class="btn" data-daily-reward>Ver recompensa diaria</button>' : ''}
+      ${closed ? resultAction(day) : `<button type="button" class="btn primary" data-daily-close ${disabled ? 'disabled' : ''}>Cerrar mi día</button>`}
     </div>
-    <p class="field-hint">Confirma al terminar la noche. Un día completo, recuperado o adaptado da una sola recompensa.</p>
+    <p class="field-hint">${closed ? 'Si dejas una actividad pendiente, tendrás que volver a cerrar el día.' : 'Confirma al terminar la noche. Cada fecha puede recibir una sola recompensa.'}</p>
   </section>`;
 }
 
@@ -1213,24 +1345,26 @@ function bindDailyRows(ctx, root, day, entry) {
   observed(close, 'click', async () => {
     if (close.dataset.busy) return;
     close.dataset.busy = '1';
+    close.disabled = true;
     try {
-      await ctx.save(data => Daily.closeDay(data, day));
+      const state = await ctx.save(data => Daily.closeDay(data, day));
       if (!close.isConnected) return;
-      await refreshDailyRows(ctx, root, day);
+      const saved = Daily.getDay(state, day);
+      const refreshed = await refreshDailyRows(ctx, root, day);
+      if (saved.evaluation.pending && refreshed) {
+        const missing = refreshed.querySelector('.daily-close .daily-missing');
+        if (missing) {
+          missing.open = true;
+          missing.querySelector('summary').focus();
+          missing.scrollIntoView({block:'nearest'});
+        }
+      } else if (refreshed?.classList.contains('daily-history-dialog')) {
+        refreshed.querySelector('.daily-close')?.scrollIntoView({block:'nearest'});
+      }
     } finally {
       delete close.dataset.busy;
+      close.disabled = false;
     }
-    const saved = Daily.getDay(ctx.data, day);
-    const missing = ctx.root.querySelector('.daily-missing');
-    if (saved.status === 'open' && missing) {
-      missing.open = true;
-      missing.querySelector('summary').focus();
-      missing.scrollIntoView({block: 'nearest'});
-    } else {
-      ctx.root.querySelector('[data-daily-close]')?.focus({preventScroll: true});
-      ctx.flash(dailyStatuses[saved.status] || 'Cierre guardado.');
-    }
-    if (saved.status === 'recovery-pending') dailyPoetryDialog(ctx, day);
   }, ctx);
   observed(root.querySelector('[data-daily-poetry]'), 'click', () => dailyPoetryDialog(ctx, day), ctx);
   observed(root.querySelector('[data-daily-reward]'), 'click', () => viewPrompt(ctx, Daily.getDay(ctx.data, day).reward), ctx);
@@ -1241,7 +1375,9 @@ function renderDailyToday(ctx) {
   const preview = ctx.day < settings.startDate;
   const day = preview ? settings.startDate : ctx.day;
   const entry = Daily.getDay(ctx.data, day);
-  const next = entry.snapshot.find(row => row.scheduled && entry.evaluation.missing.includes(row.id));
+  const closed = !preview && hasDayResult(entry);
+  const scheduled = entry.evaluation.scheduled > 0;
+  const next = !closed && entry.snapshot.find(row => row.scheduled && entry.evaluation.missing.includes(row.id));
   const tipIndex = Math.floor(Date.parse(ctx.day + 'T12:00:00Z') / 86400000);
   const tip = settings.tips[tipIndex % settings.tips.length];
   const practice = preview || ctx.data.session ? null : {day, records};
@@ -1249,9 +1385,11 @@ function renderDailyToday(ctx) {
   const info = (preview ? `<p class="before-plan">Vista previa del ${esc(dayLabel(day))}. Podrás responder a partir de esa fecha.</p>` : '') +
     (start ? `<p class="field-hint routine-start">Inicio previsto · ${esc(start)}</p>` : '');
   ctx.root.innerHTML = `
-    ${todayHeader(ctx, info)}
-    <section class="card daily-list" aria-label="Lista del día">${dailyRowsHTML(entry, preview, practice)}</section>
-    ${dailyCloseHTML(entry, preview)}
+    ${todayHeader(ctx, closed ? '' : info)}
+    ${closed ? resultHTML(ctx, entry) : !scheduled ? emptyDayHTML() : `<div data-day-form>
+      <section class="card daily-list" aria-label="Lista del día">${dailyRowsHTML(entry, preview, practice)}</section>
+      ${dailyCloseHTML(entry, preview)}
+    </div>`}
     ${optionalPracticeHTML(ctx)}
     ${next ? `<article class="next-practice daily-next">
       <div class="next-kicker"><i></i> SIGUIENTE ACCIÓN</div>
@@ -1259,7 +1397,7 @@ function renderDailyToday(ctx) {
       <p>${esc(dailyTime(next))} · ${esc(next.criterion || next.target || next.minimum)}</p>
     </article>` : ''}
     ${next?.kind === 'movement' ? warmupResource(settings) : ''}
-    ${dailyPreparationsHTML(settings, day)}
+    ${!closed && scheduled ? dailyPreparationsHTML(settings, day) : ''}
     ${dailyGoalsHTML(settings)}
     ${settings.showTip && tip ? `<article class="tip-card">
       <p class="eyebrow">Consejo del día</p>
@@ -1268,6 +1406,7 @@ function renderDailyToday(ctx) {
     </article>` : ''}`;
   observed(ctx.root.querySelector('[data-open-iphone]'), 'click', () => openIphoneAccess(ctx), ctx);
   observed(ctx.root.querySelector('[data-daily-plan]'), 'click', () => ctx.go('plan'), ctx);
+  observed(ctx.root.querySelector('[data-correct-day]'), 'click', () => openDailyHistory(ctx, day, 'today'), ctx);
   bindDailyRows(ctx, ctx.root, day, entry);
   bindOptionalPractice(ctx);
   const oldPoem = Object.values(records).find(record => record.poetry?.state === 'open');
@@ -1276,15 +1415,16 @@ function renderDailyToday(ctx) {
     button.type = 'button';
     button.className = 'btn';
     button.textContent = 'Continuar reto anterior · ' + oldPoem.poetry.poem.title;
-    ctx.root.querySelector('.daily-close').append(button);
+    ctx.root.querySelector('[data-optional-practice]').after(button);
     observed(button, 'click', () => openRecovery(ctx, oldPoem), ctx);
   }
 }
 
-function openDailyHistory(ctx, day) {
+function openDailyHistory(ctx, day, origin = 'progress') {
   const entry = Daily.getDay(ctx.data, day);
   const dialog = openDialog(ctx, 'Mi día · ' + dayLabel(day), dailyRowsHTML(entry) + dailyCloseHTML(entry, false, true));
   dialog.classList.add('daily-history-dialog');
+  dialog.dataset.origin = origin;
   bindDailyRows(ctx, dialog, day, entry);
   return dialog;
 }

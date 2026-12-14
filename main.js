@@ -8,9 +8,10 @@ import {renderBackup,parseDailyPlan,applyDailyPlan} from './backup.js';
 import {esc,icon,todayKey} from './shared.js';
 
 const routes={
-  today:['Hoy','sun',renderToday],plan:['Mi plan','calendar',renderPlan],progress:['Progreso','chart',renderProgress],
+  today:['Hoy','sun',renderToday],session:['Mi práctica','clock',renderSession],
+  plan:['Mi plan','calendar',renderPlan],progress:['Progreso','chart',renderProgress],
   rewards:['Recompensas','bookmark',renderRewards],voices:['Voces y alarma','headphones',renderVoices],
-  backup:['Copias de seguridad','archive',renderBackup],session:['Mi práctica','clock',renderSession]
+  backup:['Copias de seguridad','archive',renderBackup]
 };
 const root=document.getElementById('content'), nav=document.getElementById('nav');
 const sidebar=document.getElementById('sidebar'), menu=document.getElementById('menu');
@@ -123,8 +124,8 @@ function renderNav(state){
   document.getElementById('crumb').textContent=routes[route][0];
   document.getElementById('zone').innerHTML=icon('globe',14)+esc(zone);
   document.getElementById('avatar').textContent=Array.from(name)[0]?.toLocaleUpperCase('es')||'·';
-  nav.innerHTML=Object.entries(routes).filter(([key])=>key!=='session').map(([key,[label,symbol]],index)=>
-    (index===0?'<span class="nav-label">Mi día</span>':index===3?'<span class="nav-label second">Mi biblioteca</span>':'')+
+  nav.innerHTML=Object.entries(routes).map(([key,[label,symbol]],index)=>
+    (index===0?'<span class="nav-label">Mi día</span>':key==='rewards'?'<span class="nav-label second">Mi biblioteca</span>':'')+
     '<a class="nav-link" href="#'+key+'"'+(route===key?' aria-current="page"':'')+'>'+icon(symbol,19)+esc(label)+'</a>').join('');
   banner.hidden=!state.session||route==='session';
   banner.innerHTML=banner.hidden?'':'<button type="button" data-go="session">'+icon('clock',17)+'<span>Mi práctica en curso</span><span aria-hidden="true"> — </span><strong>Continuar</strong>'+icon('chevron-right',16)+'</button>';
@@ -141,7 +142,7 @@ async function refresh({preserveDraft=false}={}){
     }
     draftNotice.remove();edited.clear();
     let dest=location.hash.slice(1);
-    if(!Object.hasOwn(routes,dest)||(dest==='session'&&!state.session)){dest='today';setRoute(dest,true);}
+    if(!Object.hasOwn(routes,dest)){dest='today';setRoute(dest,true);}
     const moved=route!==dest;
     stopAudio();route=dest;
     const now=new Date(),zone=state.settings.zone;
